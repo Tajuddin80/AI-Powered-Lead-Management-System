@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { Alert, Button, buttonClasses, Skeleton } from "@/components/ui";
-import { ApiError, leadKeys, leadsApi } from "@/features/leads/api-client";
+import { AnalysisPanel } from "@/features/analysis/components/analysis-panel";
+import { isAnalysisRunning } from "@/features/analysis/types";
+import { leadKeys, leadsApi, type ApiError } from "@/features/leads/api-client";
 import { LeadForm } from "@/features/leads/components/lead-form";
 import { StatusBadge } from "@/features/leads/components/status-badge";
 import { formatDateTime, fullName } from "@/features/leads/format";
@@ -22,7 +24,10 @@ type Notice = { tone: "success" | "error"; text: string } | null;
 export function LeadDetail({ id }: { id: string }) {
   const router = useRouter();
   const { mutate: mutateGlobal } = useSWRConfig();
-  const { data: lead, error, isLoading, mutate } = useSWR<LeadDto, ApiError>(leadKeys.detail(id), () => leadsApi.get(id));
+  const { data: lead, error, isLoading, mutate } = useSWR<LeadDto, ApiError>(leadKeys.detail(id), () => leadsApi.get(id), {
+    // Poll every 2 s while an AI analysis is running.
+    refreshInterval: (latest) => (isAnalysisRunning(latest?.latestAnalysis ?? null) ? 2000 : 0),
+  });
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -142,6 +147,7 @@ export function LeadDetail({ id }: { id: string }) {
       ) : (
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="flex flex-col gap-6 lg:col-span-2">
+            <AnalysisPanel lead={lead} onLeadChange={(updated) => mutate(updated, { revalidate: false })} />
             <Card title="Message">
               <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{lead.message}</p>
             </Card>

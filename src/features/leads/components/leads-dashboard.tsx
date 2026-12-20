@@ -5,15 +5,18 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Alert, Button, buttonClasses, Skeleton } from "@/components/ui";
+import { CategoryBadge } from "@/features/analysis/components/category-badge";
+import { isAnalysisRunning, LEAD_CATEGORIES, LEAD_CATEGORY_LABELS, type LeadCategory } from "@/features/analysis/types";
 import { leadKeys, leadsApi, type LeadListParams } from "@/features/leads/api-client";
 import { StatusBadge } from "@/features/leads/components/status-badge";
 import { formatDate, fullName } from "@/features/leads/format";
 import { LEAD_STATUS_LABELS, LEAD_STATUSES, type LeadStatus } from "@/features/leads/status";
+import type { LeadDto } from "@/features/leads/types";
 
 const PAGE_SIZE = 10;
 
-// Filters live in the URL (?status=&q=&page=) so a filtered view can be
-// bookmarked and the back button works. A bad value typed into the URL just
+// Filters live in the URL (?status=&category=&q=&page=) so a filtered view can
+// be bookmarked and the back button works. A bad value typed into the URL just
 // gets a 400 from the API, shown as an error.
 export function LeadsDashboard() {
   const router = useRouter();
@@ -22,17 +25,18 @@ export function LeadsDashboard() {
 
   const params: LeadListParams = {
     status: (searchParams.get("status") as LeadStatus) || undefined,
+    category: (searchParams.get("category") as LeadCategory) || undefined,
     q: searchParams.get("q") || undefined,
     page: Number(searchParams.get("page")) || 1,
     pageSize: PAGE_SIZE,
   };
-  const hasFilters = Boolean(params.status || params.q);
+  const hasFilters = Boolean(params.status || params.category || params.q);
 
-  const { data, error, isLoading, isValidating, mutate } = useSWR(
-    leadKeys.list(params),
-    ([, query]) => leadsApi.list(query),
-    { keepPreviousData: true },
-  );
+  const { data, error, isLoading, mutate } = useSWR(leadKeys.list(params), ([, query]) => leadsApi.list(query), {
+    keepPreviousData: true,
+    // Poll while any lead on this page is still being analysed.
+    refreshInterval: (latest) => (latest?.items.some((lead) => isAnalysisRunning(lead.latestAnalysis)) ? 3000 : 0),
+  });
 
   // Changing anything except the page goes back to page 1.
   function updateUrl(changes: Record<string, string | number | null>) {
@@ -63,7 +67,7 @@ export function LeadsDashboard() {
   function clearFilters() {
     clearTimeout(searchTimer.current);
     setSearch("");
-    updateUrl({ status: null, q: null });
+    updateUrl({ status: null, category: null, q: null });
   }
 
   const counts = data?.statusCounts;
@@ -71,14 +75,11 @@ export function LeadsDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-            Leads<span className="text-accent-text">.</span>
-          </h1>
-          <p className="mt-1 text-sm text-muted">Track every lead from first message to closed deal.</p>
-        </div>
-        {isValidating && data ? <span className="text-xs text-muted">Refreshing…</span> : null}
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          Leads<span className="text-accent-text">.</span>
+        </h1>
+        <p className="mt-1 text-sm text-muted">Every lead is rated Hot, Warm or Cold by AI as soon as it comes in.</p>
       </div>
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -94,7 +95,23 @@ export function LeadsDashboard() {
             />
           ))}
         </div>
-        <div className="relative w-full lg:w-80">
+        <div className="flex w-full gap-2 lg:w-auto">
+          <label htmlFor="lead-category" className="sr-only">
+            AI rating
+          </label>
+          <select
+            id="lead-category"
+            value={params.category ?? ""}
+            onChange={(event) => updateUrl({ category: event.target.value || null })}
+            className="h-10 rounded-md border border-border-strong bg-surface px-2 text-sm focus:border-accent"
+          >
+            <option value="">All ratings</option>
+            {LEAD_CATEGORIES.map((category) => (
+              <option key={category} value={category}>
+                {LEAD_CATEGORY_LABELS[category]}
+              </option>
+            ))}
+          </select>
           <label htmlFor="lead-search" className="sr-only">
             Search leads
           </label>
@@ -105,7 +122,7 @@ export function LeadsDashboard() {
             onChange={(event) => onSearchChange(event.target.value)}
             placeholder="Search name, email or company"
             maxLength={100}
-            className="h-10 w-full rounded-md border border-border-strong bg-surface px-3 text-sm placeholder:text-muted focus:border-accent"
+            className="h-10 w-full rounded-md border border-border-strong bg-surface px-3 text-sm placeholder:text-muted focus:border-accent lg:w-72"
           />
         </div>
       </div>
@@ -134,10 +151,11 @@ export function LeadsDashboard() {
           <div className="overflow-x-auto rounded-lg border border-border">
             {/* On phones only Name and Status are columns; the company moves under the name. */}
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border bg-surface text-xs tracking-wide text-muted uppercase">
+              <thead className="border-b border-border bg-surface text-xs tracking-wide whitespace-nowrap text-muted uppercase">
                 <tr>
                   <th scope="col" className="px-4 py-3 font-medium">Name</th>
                   <th scope="col" className="hidden px-4 py-3 font-medium sm:table-cell">Company</th>
+                  <th scope="col" className="px-4 py-3 font-medium">AI rating</th>
                   <th scope="col" className="px-4 py-3 font-medium">Status</th>
                   <th scope="col" className="hidden px-4 py-3 font-medium md:table-cell">Received</th>
                 </tr>
@@ -153,6 +171,9 @@ export function LeadsDashboard() {
                       {lead.company ? <div className="truncate text-xs text-muted sm:hidden">{lead.company}</div> : null}
                     </td>
                     <td className="hidden px-4 py-3 sm:table-cell">{lead.company ?? <span className="text-muted">—</span>}</td>
+                    <td className="w-px px-4 py-3">
+                      <AiRating lead={lead} />
+                    </td>
                     <td className="w-px px-4 py-3">
                       <StatusBadge status={lead.status} />
                     </td>
@@ -172,6 +193,15 @@ export function LeadsDashboard() {
       )}
     </div>
   );
+}
+
+function AiRating({ lead }: { lead: LeadDto }) {
+  if (isAnalysisRunning(lead.latestAnalysis)) {
+    return <span className="animate-pulse text-xs whitespace-nowrap text-muted">Analyzing…</span>;
+  }
+  if (lead.analysis?.category) return <CategoryBadge category={lead.analysis.category} />;
+  if (lead.latestAnalysis?.status === "FAILED") return <span className="text-xs text-danger">Failed</span>;
+  return <span className="text-muted">—</span>;
 }
 
 function FilterTab({

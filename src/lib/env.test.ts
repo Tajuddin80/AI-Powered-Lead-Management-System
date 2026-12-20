@@ -15,11 +15,16 @@ function captureError(source: Record<string, string | undefined>): EnvValidation
 }
 
 describe("parseEnv", () => {
-  it("accepts a valid config and defaults NODE_ENV to development", () => {
+  it("accepts a valid config and fills in the defaults", () => {
     expect(parseEnv({ DATABASE_URL: VALID_URL })).toEqual({
       NODE_ENV: "development",
       DATABASE_URL: VALID_URL,
+      GEMINI_MODEL: "gemini-3.5-flash-lite",
     });
+  });
+
+  it("treats an empty GEMINI_API_KEY as not set", () => {
+    expect(parseEnv({ DATABASE_URL: VALID_URL, GEMINI_API_KEY: "" }).GEMINI_API_KEY).toBeUndefined();
   });
 
   it("accepts the postgres:// scheme", () => {

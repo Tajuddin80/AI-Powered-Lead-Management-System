@@ -2,6 +2,7 @@
 // Max lengths match the column sizes in prisma/schema.prisma.
 import { z } from "zod";
 import { LeadStatus } from "@/features/leads/status";
+import { LeadCategory } from "@/generated/prisma/enums";
 
 export const LEAD_FIELD_LIMITS = {
   firstName: 100,
@@ -79,6 +80,10 @@ const blankToUndefined = (value: unknown) => (value === "" ? undefined : value);
 
 export const leadListQuerySchema = z.object({
   status: z.preprocess(blankToUndefined, status.optional()),
+  category: z.preprocess(
+    blankToUndefined,
+    z.enum(LeadCategory, { error: "Category must be one of HOT, WARM or COLD" }).optional(),
+  ),
   q: z
     .string()
     .trim()
