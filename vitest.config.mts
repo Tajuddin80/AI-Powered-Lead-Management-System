@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
@@ -8,6 +8,30 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    projects: [
+      {
+        // `npm test`: fast unit tests, no database or network needed.
+        extends: true,
+        test: {
+          name: "unit",
+          include: ["src/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, "**/*.int.test.ts"],
+        },
+      },
+      {
+        // `npm run test:int`: runs against the real database in DATABASE_URL.
+        extends: true,
+        test: {
+          name: "int",
+          include: ["tests/**/*.int.test.ts"],
+          setupFiles: ["./tests/setup/load-env.ts", "./tests/setup/warm-db.ts"],
+          // The database may be remote, so allow for network round-trips.
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
+          // Test files share one database; run them one at a time.
+          fileParallelism: false,
+        },
+      },
+    ],
   },
 });

@@ -7,12 +7,13 @@ A small lead management system for a sales team. You can create, view, update an
 | Choice | Why |
 | --- | --- |
 | **Next.js 16** (App Router, TypeScript strict) | UI and REST API (route handlers) in one deployable app, with end-to-end types. |
-| **PostgreSQL 16** | Relational data with real constraints suits leads and status history; runs locally in Docker. |
+| **PostgreSQL** | Relational data with real constraints suits leads, AI results and sync history. Runs locally in Docker (16) or hosted (the current dev database is Prisma Postgres, PostgreSQL 17). |
 | **Prisma 7** + `@prisma/adapter-pg` | Type-safe queries and versioned migrations; v7 talks to Postgres through the standard `pg` driver (no Rust engine binary). |
 | **Zod 4** | One schema gives runtime validation of untrusted input *and* the TypeScript type. |
 | **Vitest 5** | Fast, ESM-native test runner that handles TypeScript without extra config. |
-| **Tailwind CSS 4** | Quick, consistent styling without a component library; UI polish isn't the focus. |
-| **Google Gemini** (Step 4) | AI provider for lead analysis with structured JSON output. |
+| **Tailwind CSS 4** | Quick, consistent styling without a component library; the theme is a handful of CSS variables. |
+| **SWR** | Small data-fetching library for the UI: caching, loading/error states and refreshing lists after edits, without hand-written fetch effects. |
+| **Google Gemini** (Step 5) | AI provider for lead analysis with structured JSON output. |
 
 ## Prerequisites
 
@@ -22,13 +23,15 @@ A small lead management system for a sales team. You can create, view, update an
 ## Setup
 
 ```bash
-cp .env.example .env     # 1. create your local env file (must exist before npm install)
-docker compose up -d     # 2. start PostgreSQL 16 on localhost:5432
+cp .env.example .env     # 1. create your env file (must exist before npm install)
+docker compose up -d     # 2. start PostgreSQL 16 on localhost:5432 (skip if DATABASE_URL points at a hosted database)
 npm install              # 3. install dependencies (also runs `prisma generate`)
-npm run dev              # 4. start the app on http://localhost:3000
+npm run db:deploy        # 4. create the tables by applying prisma/migrations
+npm run dev              # 5. start the app on http://localhost:3000
+npm run seed:demo        # 6. optional, in a second terminal: add 8 fictional demo leads
 ```
 
-Then open <http://localhost:3000/api/health>. You should see:
+Then open <http://localhost:3000> for the app. To check the API and database connection, open <http://localhost:3000/api/health>; you should see:
 
 ```json
 { "success": true, "data": { "status": "ok", "database": "up" } }
@@ -45,10 +48,12 @@ Then open <http://localhost:3000/api/health>. You should see:
 | `npm start` | Serve the production build. |
 | `npm run lint` | Run ESLint. |
 | `npm run typecheck` | Generate Next.js route types, then type-check with `tsc --noEmit`. |
-| `npm test` | Run the test suite once. |
-| `npm run test:watch` | Run tests in watch mode. |
+| `npm test` | Run the unit tests once (no database needed). |
+| `npm run test:watch` | Run the unit tests in watch mode. |
+| `npm run test:int` | Run the database integration tests against `DATABASE_URL`. Needs a migrated database; creates its own `@test.local` rows and deletes them afterwards. |
 | `npm run db:migrate` | Create and apply a migration in development (`prisma migrate dev`). |
 | `npm run db:deploy` | Apply pending migrations in production (`prisma migrate deploy`). |
+| `npm run seed:demo` | Add 8 fictional demo leads through the API (the app must be running; set `APP_URL` for another host). Safe to re-run. |
 | `postinstall` | Runs `prisma generate` automatically after `npm install`. |
 
 ## Environment variables
@@ -57,10 +62,41 @@ Defined and validated in [src/lib/env.ts](src/lib/env.ts). Invalid or missing va
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | Yes | PostgreSQL connection string (`postgres://` or `postgresql://`). The default in `.env.example` matches `docker-compose.yml`. |
+| `DATABASE_URL` | Yes | PostgreSQL connection string (`postgres://` or `postgresql://`). The default in `.env.example` matches `docker-compose.yml`; a hosted database such as Prisma Postgres also works (use its direct `postgres://` URL). |
 | `NODE_ENV` | No | `development` \| `test` \| `production`. Set automatically by Next.js and Vitest; defaults to `development`. |
 
 `.env` is git-ignored. Only `.env.example` (no real secrets) is committed.
+
+## Architecture
+
+A single Next.js app serves both the UI and a JSON REST API. Each request flows through the same layers:
+
+```text
+route handler (src/app/api/**/route.ts)    thin: parse input → call the service → respond
+  → Zod schemas (src/features/*/schemas.ts)  validate and normalise input; shared with the UI
+  → service (src/features/*/server/*.ts)     business rules: uniqueness, status pipeline, concurrency
+  → Prisma client → PostgreSQL               constraints in the database back up the rules
+errors → AppError → withErrorHandling()      one consistent JSON error envelope for every route
+```
+
+- **The UI uses the same REST API** as any other client (through `api-client.ts` and SWR), so every screen also exercises the API.
+- **Feature folders** (`src/features/leads/`) keep a feature's schemas, rules, types, UI components and server code together. Files outside `server/` are client-safe, so the UI reuses the same validation and status rules as the API.
+- **The database enforces what it can:** duplicate emails are caught by the unique index (returned as a clear 409), and CHECK constraints back up the validation.
+- **Lost updates are prevented** with optimistic concurrency: an update only applies if the lead hasn't changed since it was read (`409 LEAD_MODIFIED` otherwise).
+
+## User interface
+
+| Dark (default) | Light |
+| --- | --- |
+| ![Leads dashboard, dark theme](docs/screenshots/dashboard-dark.png) | ![Leads dashboard, light theme](docs/screenshots/dashboard-light.png) |
+| ![Lead detail with pipeline actions](docs/screenshots/lead-detail.png) | ![Lead form showing a duplicate-email error from the API](docs/screenshots/lead-form-errors.png) |
+
+- **Leads dashboard** (`/`): status filter tabs with live counts, search by name, email or company, and pagination. Filters live in the URL, so a filtered view can be bookmarked or shared and the back button works.
+- **New lead** (`/leads/new`) and **edit**: the shared Zod schema validates as you submit, server-side errors (such as a duplicate email) appear on the matching field, and focus moves to the first invalid field.
+- **Lead detail** (`/leads/:id`): contact details and message, a pipeline view, and buttons for **only the status moves the rules allow** (the main forward move is the lime call to action). Deleting needs a confirmation.
+- **States:** loading skeletons, empty and "no results" states, and error messages with a Retry button when an error is retryable (e.g. the database was briefly unreachable).
+- **Theme:** black, white and lime green. Dark is the default; the toggle switches to light mode and remembers the choice. A small inline script applies it before the first paint, so there's no flash. All colours are CSS variables in [globals.css](src/app/globals.css), with text contrast checked against WCAG AA.
+- **Responsive:** on phones the table collapses to name and status, with no sideways scrolling.
 
 ## API conventions
 
@@ -78,43 +114,184 @@ Every API route returns the same envelope, so clients handle responses in one pl
 - `retryable: true` means the same request may succeed later (e.g. the database was briefly down).
 - Unexpected errors return a generic `500 INTERNAL_ERROR`; stack traces, SQL and customer data never reach the client. In production, server logs record only the error type, because database driver messages can contain customer data.
 
-| Endpoint | Responses |
+### Endpoints
+
+| Method and path | What it does | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /api/health` | Checks the database connection | `200` | `503` |
+| `GET /api/leads` | Lists leads, newest first. Query: `status`, `q` (searches name, email, company), `page`, `pageSize` (max 100) | `200` `{ items, pagination, statusCounts }` | `400` |
+| `POST /api/leads` | Creates a lead (always starts as `NEW`) | `201` lead | `400`, `409`, `413` |
+| `GET /api/leads/:id` | Fetches one lead | `200` lead | `400`, `404` |
+| `PATCH /api/leads/:id` | Updates any subset of fields, including `status` | `200` lead | `400`, `404`, `409`, `413` |
+| `DELETE /api/leads/:id` | Deletes the lead and its analysis/sync history | `200` `{ id }` | `400`, `404` |
+
+Any endpoint can also return `503 DATABASE_UNAVAILABLE` (retryable) or `500 INTERNAL_ERROR`.
+
+### Error codes
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | 400 | Body, query or ID failed validation; `details` lists `{ field, message }` per problem. |
+| `INVALID_JSON` | 400 | The body isn't valid JSON. |
+| `PAYLOAD_TOO_LARGE` | 413 | The body is over 64 KB. |
+| `NOT_FOUND` | 404 | No lead with that ID. |
+| `EMAIL_ALREADY_EXISTS` | 409 | Another lead uses this email (compared after trimming and lower-casing). |
+| `INVALID_STATUS_TRANSITION` | 409 | The status change breaks the pipeline rules; `details.allowed` lists the valid moves. |
+| `LEAD_MODIFIED` | 409 | The lead was changed or deleted while the update ran (retryable: reload and try again). |
+| `DATABASE_UNAVAILABLE` | 503 | The database can't be reached right now (retryable). |
+| `INTERNAL_ERROR` | 500 | Unexpected error; details are logged on the server, never returned. |
+
+### Lead fields
+
+| Field | Rules |
 | --- | --- |
-| `GET /api/health` | `200` database reachable · `503 DATABASE_UNAVAILABLE` (retryable) when it isn't (5 s connection timeout) |
+| `firstName` | Required, 1–100 characters |
+| `lastName` | Optional, up to 100 characters |
+| `email` | Required, valid email, up to 254 characters; stored trimmed and lower-cased; unique |
+| `phone` | Optional; 7–15 digits, and only spaces and `+ ( ) - .` besides digits |
+| `company` | Optional, up to 200 characters |
+| `message` | Required, 1–5,000 characters |
+| `status` | `NEW` → `CONTACTED` → `QUALIFIED` → `CLOSED`; set only through `PATCH` |
+
+Text is trimmed, and an empty optional field is stored as `null`. Unknown fields are rejected, so clients can't set server-owned values such as `status` on create.
+
+### Status pipeline
+
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  NEW --> CONTACTED
+  CONTACTED --> QUALIFIED
+  QUALIFIED --> CONTACTED : qualification fell through
+  NEW --> CLOSED
+  CONTACTED --> CLOSED
+  QUALIFIED --> CLOSED
+  CLOSED --> CONTACTED : reopen
+```
+
+A lead must be contacted before it can be qualified, and any open lead can be closed. The rules live in [src/features/leads/status.ts](src/features/leads/status.ts), shared by the API and the UI.
+
+### Example
+
+```bash
+curl -X POST http://localhost:3000/api/leads \
+  -H 'content-type: application/json' \
+  -d '{"firstName":"Jane","lastName":"Doe","email":"jane@acme.com","company":"Acme","message":"We need a demo for 20 reps."}'
+
+curl 'http://localhost:3000/api/leads?status=NEW&q=acme&page=1&pageSize=20'
+
+curl -X PATCH http://localhost:3000/api/leads/<id> \
+  -H 'content-type: application/json' -d '{"status":"CONTACTED"}'
+```
+
+## Database design
+
+Defined in [prisma/schema.prisma](prisma/schema.prisma); the SQL lives in [prisma/migrations/](prisma/migrations/). There are only one-to-one and one-to-many relations, no many-to-many.
+
+```mermaid
+erDiagram
+  leads ||--o{ lead_analyses : "analysis history (1:N)"
+  leads |o--o| lead_analyses : "current analysis (1:1)"
+  leads ||--o{ lead_integrations : "sync state, one per provider (1:N)"
+  lead_integrations ||--o{ integration_events : "sync attempts (1:N)"
+```
+
+| Table | Purpose |
+| --- | --- |
+| `leads` | One row per lead: contact details, message and sales status (New → Contacted → Qualified → Closed). |
+| `lead_analyses` | Every AI analysis run for a lead: result (Hot/Warm/Cold, summary, reason, next action) or error, plus the model, prompt version, tokens and latency. |
+| `lead_integrations` | The current sync state of one lead with one external provider: external record ID, status and last error. |
+| `integration_events` | Append-only log of every sync attempt: HTTP status, error, whether it can be retried, and duration. |
+
+### CHECK constraints
+
+Prisma's schema language can't express these rules, so they're hand-written at the end of the init migration. Prisma doesn't manage CHECK constraints, so later migrations leave them in place.
+
+| Constraint | Rule | Why |
+| --- | --- | --- |
+| `leads_email_normalized_chk` | Email is lower-case and trimmed | Makes the unique index catch `Jane@Acme.com` vs `jane@acme.com` duplicates. |
+| `leads_first_name_present_chk`, `leads_message_present_chk` | Not blank | `NOT NULL` alone still allows `"   "`. |
+| `lead_analyses_completed_has_result_chk` | A COMPLETED run has a category, summary, recommended action and completion time | A "completed" analysis with no result can't exist. |
+| `lead_analyses_failed_has_error_chk` | A FAILED run has an error code | Every failure can be explained and the retry decision made from it. |
+| `lead_analyses_input_hash_format_chk`, `lead_integrations_synced_hash_format_chk` | Hashes are 64 lower-case hex characters | Guarantees a real SHA-256 digest is stored, never raw customer text. |
+| `lead_analyses_metrics_non_negative_chk`, `integration_events_duration_non_negative_chk` | Token counts and durations are ≥ 0 | Keeps cost and latency figures meaningful. |
+| `lead_integrations_succeeded_has_external_id_chk` | A SUCCEEDED sync has an external ID and a sync time | A success must point at the record it created or updated. |
+| `integration_events_attempt_number_positive_chk` | Attempt numbers start at 1 | Attempt order is unambiguous. |
+| `integration_events_http_status_range_chk` | HTTP status is between 100 and 599 | Only real HTTP statuses are recorded. |
+| `integration_events_failed_has_error_chk` | A failed attempt has an error code | Every failed attempt can be explained. |
+
+### Why it's built this way
+
+- **Analysis history is kept, not overwritten.** Each run records the model and prompt version that produced it, so re-analysing never erases earlier results, and the effect of a prompt change on categories can be compared.
+- **A 1:1 "current analysis" pointer** (`leads.current_analysis_id`). Filtering leads by Hot/Warm/Cold is a single join, and because only a completed run moves the pointer, a failed retry can't wipe out the last good category.
+- **Sync state is separate from sync attempts.** `lead_integrations` says where a sync stands now; `integration_events` keeps every attempt. "Failed three times, then succeeded" shows as SUCCEEDED with the failures still visible.
+- **Hashes instead of copies of customer data.** Analyses store a SHA-256 hash of what was sent to the AI, and integrations a hash of the payload last accepted by the provider. That is enough to detect outdated results and skip no-op syncs without storing a second copy of the customer's details.
+- **Enforced in application code, not the database:** that `current_analysis_id` points at one of the lead's *own* analyses. The foreign key only checks that the analysis exists, so the code that completes an analysis must set the pointer on that analysis's lead.
 
 ## Folder structure
 
 ```text
 .
 ├── prisma/
-│   └── schema.prisma          # database schema (models arrive in Step 2)
+│   ├── migrations/            # versioned SQL migrations (incl. hand-written CHECK constraints)
+│   └── schema.prisma          # database schema: leads, analyses, integrations, events
 ├── prisma.config.ts           # Prisma CLI config: schema, migrations, DATABASE_URL
 ├── src/
 │   ├── app/
-│   │   ├── api/health/route.ts  # GET /api/health
-│   │   ├── layout.tsx
-│   │   └── page.tsx             # placeholder home page
+│   │   ├── api/
+│   │   │   ├── health/route.ts      # GET /api/health
+│   │   │   └── leads/
+│   │   │       ├── route.ts         # GET (list) and POST /api/leads
+│   │   │       └── [id]/route.ts    # GET, PATCH and DELETE /api/leads/:id
+│   │   ├── leads/new/page.tsx       # create-lead page
+│   │   ├── leads/[id]/page.tsx      # lead detail page
+│   │   ├── layout.tsx               # header, theme toggle, footer
+│   │   ├── globals.css              # theme tokens (dark/light)
+│   │   └── page.tsx                 # leads dashboard
+│   ├── components/            # theme toggle and shared UI building blocks
+│   ├── features/leads/
+│   │   ├── components/        # dashboard, form, detail, status badge
+│   │   ├── api-client.ts      # browser client for /api/leads (typed errors)
+│   │   ├── schemas.ts         # Zod validation for lead input (shared with the UI)
+│   │   ├── status.ts          # status pipeline rules (shared with the UI)
+│   │   ├── types.ts           # API response types
+│   │   └── server/lead-service.ts  # business rules + database access (server-only)
 │   ├── generated/prisma/      # generated Prisma client (git-ignored)
 │   └── lib/
-│       ├── api-response.ts    # successResponse / errorResponse helpers
+│       ├── api-response.ts    # response envelope + withErrorHandling() for routes
 │       ├── db.ts              # shared PrismaClient (pg driver adapter)
+│       ├── db-errors.ts       # classifies Prisma/pg errors (outage, duplicate, not found)
 │       ├── env.ts             # Zod-validated environment config
-│       └── errors.ts          # AppError + error → HTTP response mapping
+│       ├── errors.ts          # AppError, error codes, error → HTTP mapping
+│       └── http.ts            # safe JSON body reading (size limit, invalid JSON)
+├── tests/
+│   ├── api/leads.int.test.ts  # API integration tests through the real route handlers
+│   ├── db/schema.int.test.ts  # database integration tests (constraints, cascades)
+│   └── setup/                 # loads .env and warms the DB connection for integration tests
+├── scripts/seed-demo.mjs      # demo data through the API (npm run seed:demo)
 ├── docs/
-│   └── AI_USAGE.md            # AI tools used, per step
+│   ├── AI_USAGE.md            # AI tools used, per step
+│   └── screenshots/           # UI screenshots used in this README
 ├── docker-compose.yml         # local PostgreSQL 16
-└── vitest.config.mts
+└── vitest.config.mts          # "unit" and "int" test projects
 ```
 
 ## Build progress
 
 - [x] **Step 1:** Project setup (Next.js, Prisma 7 + PostgreSQL, env validation, API error format, health check, tests)
-- [ ] **Step 2:** Lead model + CRUD API
-- [ ] **Step 3:** Leads UI
-- [ ] **Step 4:** Gemini AI analysis
-- [ ] **Step 5:** Third-party integration
-- [ ] **Step 6:** Tests / CI hardening
-- [ ] **Step 7:** Deployment + final docs
+- [x] **Step 2:** Database schema (leads, AI analyses, integrations, sync events, integrity constraints)
+- [x] **Step 3:** Lead CRUD API (validation, status pipeline, search and pagination, concurrency-safe updates)
+- [x] **Step 4:** Leads UI (dashboard, create/edit, detail with pipeline actions, dark/light theme, responsive)
+- [ ] **Step 5:** Gemini AI analysis
+- [ ] **Step 6:** Third-party integration
+- [ ] **Step 7:** Tests / CI hardening
+- [ ] **Step 8:** Deployment + final docs
+
+## Known limitations
+
+- **No authentication.** Anyone who can reach the app can read and change leads. A real deployment would add login and role-based access before storing customer data.
+- **Hosted database connections occasionally stall.** Measured from development: a new connection to the hosted Prisma Postgres database usually takes ~250 ms, but about 1 in 12 stalled for several seconds in the TLS/gateway phase (DNS and TCP were fast). The 5-second connect timeout turns a stall into a retryable `503`, and pooled connections are kept open for 60 s so most requests reuse one.
+- **Search** uses case-insensitive `contains` matching without a dedicated index, which is fine for thousands of leads, not millions.
 
 ## AI usage
 

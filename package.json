@@ -8,10 +8,12 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "vitest run --project unit",
+    "test:watch": "vitest --project unit",
+    "test:int": "vitest run --project int",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
+    "seed:demo": "node scripts/seed-demo.mjs",
     "postinstall": "prisma generate"
   },
   "engines": {
@@ -24,6 +26,7 @@
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "swr": "^2.5.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
