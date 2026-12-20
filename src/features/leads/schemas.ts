@@ -1,10 +1,5 @@
-/**
- * Validation for lead input. Client-safe: the API uses these schemas as the
- * source of truth, and the UI reuses them for instant form feedback.
- *
- * Every limit matches a column length in prisma/schema.prisma, so input that
- * passes here never fails on a database length check.
- */
+// Lead input validation. Used by the API and reused by the UI forms.
+// Max lengths match the column sizes in prisma/schema.prisma.
 import { z } from "zod";
 import { LeadStatus } from "@/features/leads/status";
 
@@ -17,70 +12,45 @@ export const LEAD_FIELD_LIMITS = {
   message: 5000,
 } as const;
 
-const PHONE_CHARACTERS = /^\+?[\d\s().-]+$/;
-
-/** 7–15 digits: the shortest local numbers up to the E.164 maximum. */
-function hasValidDigitCount(phone: string): boolean {
-  const digits = phone.replace(/\D/g, "").length;
-  return digits >= 7 && digits <= 15;
-}
-
-const tooLong = (label: string, max: number) => `${label} must be ${max} characters or fewer`;
-
-/** Required free text: trimmed, non-blank, length-limited. */
 function requiredText(label: string, max: number) {
   return z
-    .string({
-      error: (issue) =>
-        issue.input === undefined || issue.input === null
-          ? `${label} is required`
-          : `${label} must be text`,
-    })
+    .string({ error: `${label} is required` })
     .trim()
     .min(1, `${label} is required`)
-    .max(max, tooLong(label, max));
+    .max(max, `${label} must be ${max} characters or fewer`);
 }
 
-/**
- * Optional free text. Empty strings become null (so a cleared form field
- * clears the value), and undefined stays undefined ("not provided", which
- * matters for partial updates).
- */
+// Empty string becomes null (clears the field). undefined means "not sent",
+// which matters for PATCH.
 function optionalText(label: string, max: number) {
   return z
-    .string({ error: `${label} must be text` })
+    .string()
     .trim()
-    .max(max, tooLong(label, max))
+    .max(max, `${label} must be ${max} characters or fewer`)
     .nullish()
-    .transform((value) => (value === undefined ? undefined : value || null));
+    .transform((value) => (value === "" ? null : value));
 }
 
-/** Emails are trimmed and lower-cased, matching the database CHECK constraint. */
+// Stored lower-cased, which the database also enforces.
 const email = z
-  .string({
-    error: (issue) =>
-      issue.input === undefined || issue.input === null ? "Email is required" : "Email must be text",
-  })
+  .string({ error: "Email is required" })
   .trim()
   .toLowerCase()
   .min(1, "Email is required")
-  .max(LEAD_FIELD_LIMITS.email, tooLong("Email", LEAD_FIELD_LIMITS.email))
+  .max(LEAD_FIELD_LIMITS.email, "Email is too long")
   .pipe(z.email("Enter a valid email address"));
 
-const phone = optionalText("Phone", LEAD_FIELD_LIMITS.phone).refine(
-  (value) => value == null || (PHONE_CHARACTERS.test(value) && hasValidDigitCount(value)),
-  "Enter a valid phone number: 7–15 digits; spaces and + ( ) - . are allowed",
-);
+// Digits plus the usual separators, 7 to 15 digits (E.164 max).
+const phone = optionalText("Phone", LEAD_FIELD_LIMITS.phone).refine((value) => {
+  if (!value) return true;
+  const digits = value.replace(/\D/g, "").length;
+  return /^\+?[\d\s().-]+$/.test(value) && digits >= 7 && digits <= 15;
+}, "Enter a valid phone number: 7–15 digits; spaces and + ( ) - . are allowed");
 
-const status = z.enum(LeadStatus, {
-  error: "Status must be one of NEW, CONTACTED, QUALIFIED or CLOSED",
-});
+const status = z.enum(LeadStatus, { error: "Status must be one of NEW, CONTACTED, QUALIFIED or CLOSED" });
 
-/**
- * POST /api/leads. Strict: unknown keys are rejected, so clients can't set
- * server-owned fields (status, id, AI results) by adding them to the body.
- * New leads always start as NEW.
- */
+// strictObject rejects unknown keys, so a client can't set status (or anything
+// else the server owns) when creating a lead.
 export const leadCreateSchema = z.strictObject({
   firstName: requiredText("First name", LEAD_FIELD_LIMITS.firstName),
   lastName: optionalText("Last name", LEAD_FIELD_LIMITS.lastName),
@@ -90,7 +60,6 @@ export const leadCreateSchema = z.strictObject({
   message: requiredText("Message", LEAD_FIELD_LIMITS.message),
 });
 
-/** PATCH /api/leads/:id. Every field is optional, but at least one must be sent. */
 export const leadUpdateSchema = z
   .strictObject({
     firstName: requiredText("First name", LEAD_FIELD_LIMITS.firstName).optional(),
@@ -105,37 +74,21 @@ export const leadUpdateSchema = z
     error: "Provide at least one field to update",
   });
 
-/** Query-string values arrive as strings; treat `?status=` like an absent param. */
-const emptyToUndefined = (value: unknown) => (value === "" ? undefined : value);
+// `?status=` (empty) should behave like no filter.
+const blankToUndefined = (value: unknown) => (value === "" ? undefined : value);
 
-/** GET /api/leads query string. */
 export const leadListQuerySchema = z.object({
-  status: z.preprocess(emptyToUndefined, status.optional()),
-  q: z.preprocess(
-    emptyToUndefined,
-    z
-      .string()
-      .trim()
-      .max(100, "Search must be 100 characters or fewer")
-      .optional()
-      .transform((value) => value || undefined),
-  ),
-  page: z.preprocess(
-    emptyToUndefined,
-    z.coerce.number().int("Page must be a whole number").min(1, "Page must be 1 or more").default(1),
-  ),
-  pageSize: z.preprocess(
-    emptyToUndefined,
-    z.coerce
-      .number()
-      .int("Page size must be a whole number")
-      .min(1, "Page size must be between 1 and 100")
-      .max(100, "Page size must be between 1 and 100")
-      .default(20),
-  ),
+  status: z.preprocess(blankToUndefined, status.optional()),
+  q: z
+    .string()
+    .trim()
+    .max(100, "Search must be 100 characters or fewer")
+    .optional()
+    .transform((value) => value || undefined),
+  page: z.coerce.number().int().min(1, "Page must be 1 or more").default(1),
+  pageSize: z.coerce.number().int().min(1).max(100, "Page size must be between 1 and 100").default(20),
 });
 
-/** Route params for /api/leads/:id. */
 export const leadIdParamsSchema = z.object({
   id: z.uuid("Lead ID must be a valid UUID"),
 });

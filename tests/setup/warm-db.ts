@@ -1,19 +1,16 @@
-// Opens the database connection before any test runs, retrying a few times.
-// Against a hosted database a new connection occasionally stalls past the
-// app's 5 s connect timeout; one slow handshake shouldn't fail a whole suite.
-// Once warm, tests reuse the pooled connection (see idleTimeoutMillis in db.ts).
+// A new connection to the hosted dev database sometimes stalls past the 5 s
+// connect timeout. Open one before the tests start, with a couple of retries,
+// so one slow connect doesn't fail the whole run.
 import { beforeAll } from "vitest";
 import { getDb } from "@/lib/db";
 
-const ATTEMPTS = 3;
-
 beforeAll(async () => {
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       await getDb().$queryRaw`SELECT 1`;
       return;
     } catch (err) {
-      if (attempt >= ATTEMPTS) throw err;
+      if (attempt === 3) throw err;
     }
   }
 });

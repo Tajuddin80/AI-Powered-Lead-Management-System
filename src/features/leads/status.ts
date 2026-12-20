@@ -1,20 +1,10 @@
-/**
- * Lead status rules: the sales pipeline a lead moves through.
- *
- * Client-safe (no server imports): the API enforces these rules, and the UI
- * uses the same map to offer only the moves that are allowed.
- */
+// Lead pipeline rules. Used by the API to validate status changes and by the
+// UI to only show the moves that are allowed.
 import { LeadStatus } from "@/generated/prisma/enums";
 
 export { LeadStatus };
 
-/** Statuses in pipeline order. */
-export const LEAD_STATUSES: readonly LeadStatus[] = [
-  LeadStatus.NEW,
-  LeadStatus.CONTACTED,
-  LeadStatus.QUALIFIED,
-  LeadStatus.CLOSED,
-];
+export const LEAD_STATUSES: LeadStatus[] = ["NEW", "CONTACTED", "QUALIFIED", "CLOSED"];
 
 export const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
   NEW: "New",
@@ -23,23 +13,17 @@ export const LEAD_STATUS_LABELS: Record<LeadStatus, string> = {
   CLOSED: "Closed",
 };
 
-/**
- * Allowed status changes.
- * - Forward through the funnel: New → Contacted → Qualified.
- * - Any open lead can be Closed (won, lost or spam).
- * - A lead must be contacted before it can be qualified.
- * - Qualified can step back to Contacted if qualification falls through.
- * - A Closed lead can be reopened; it returns to Contacted, since it was
- *   already worked once.
- */
-export const LEAD_STATUS_TRANSITIONS: Record<LeadStatus, readonly LeadStatus[]> = {
-  NEW: [LeadStatus.CONTACTED, LeadStatus.CLOSED],
-  CONTACTED: [LeadStatus.QUALIFIED, LeadStatus.CLOSED],
-  QUALIFIED: [LeadStatus.CONTACTED, LeadStatus.CLOSED],
-  CLOSED: [LeadStatus.CONTACTED],
+// A lead has to be contacted before it can be qualified. Any open lead can be
+// closed (won, lost or spam). Qualified can step back to Contacted, and a
+// closed lead can be reopened as Contacted.
+export const LEAD_STATUS_TRANSITIONS: Record<LeadStatus, LeadStatus[]> = {
+  NEW: ["CONTACTED", "CLOSED"],
+  CONTACTED: ["QUALIFIED", "CLOSED"],
+  QUALIFIED: ["CONTACTED", "CLOSED"],
+  CLOSED: ["CONTACTED"],
 };
 
-/** True when `from → to` is allowed. Keeping the same status is always allowed (no-op). */
-export function canTransition(from: LeadStatus, to: LeadStatus): boolean {
+// Keeping the same status is fine (no-op).
+export function canTransition(from: LeadStatus, to: LeadStatus) {
   return from === to || LEAD_STATUS_TRANSITIONS[from].includes(to);
 }

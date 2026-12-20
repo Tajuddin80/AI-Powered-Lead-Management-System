@@ -1,8 +1,5 @@
-/**
- * Browser-side client for the /api/leads endpoints. It unwraps the
- * { success, data | error } envelope and turns every failure, including
- * network errors, into an ApiError the UI can render.
- */
+// Browser client for /api/leads. Unwraps the { success, data | error }
+// envelope and throws ApiError for every failure, network errors included.
 import type { LeadStatus } from "@/features/leads/status";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
 
@@ -18,21 +15,19 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 
-  /** Per-field messages from a VALIDATION_ERROR or EMAIL_ALREADY_EXISTS response. */
+  // Validation and duplicate-email errors come with a list of { field, message }.
   fieldErrors(): Record<string, string> {
     const errors: Record<string, string> = {};
     if (Array.isArray(this.details)) {
-      for (const detail of this.details as { field?: unknown; message?: unknown }[]) {
-        if (typeof detail.field === "string" && typeof detail.message === "string") {
-          errors[detail.field] ??= detail.message;
-        }
+      for (const { field, message } of this.details as { field: string; message: string }[]) {
+        errors[field] ??= message;
       }
     }
     return errors;
   }
 }
 
-/** Form values as typed by the user; the API trims and normalises them. */
+// Form values as typed; the API trims and normalises them.
 export interface LeadInput {
   firstName: string;
   lastName: string;
@@ -49,50 +44,47 @@ export interface LeadListParams {
   pageSize?: number;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  let response: Response;
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
   try {
-    response = await fetch(path, {
-      ...init,
-      headers: init.body ? { "content-type": "application/json" } : undefined,
-    });
+    res = await fetch(path, init?.body ? { ...init, headers: { "content-type": "application/json" } } : init);
   } catch {
     throw new ApiError(0, "NETWORK_ERROR", "Can't reach the server. Check your connection and try again.", true);
   }
 
-  const body = await response.json().catch(() => null);
-  if (response.ok && body?.success === true) {
-    return body.data as T;
-  }
+  // A proxy error page won't be JSON, so don't let parsing throw.
+  const body = await res.json().catch(() => null);
+  if (res.ok) return body.data;
+
   const error = body?.error;
   throw new ApiError(
-    response.status,
-    typeof error?.code === "string" ? error.code : "UNKNOWN_ERROR",
-    typeof error?.message === "string" ? error.message : `Request failed (HTTP ${response.status}).`,
-    Boolean(error?.retryable) || response.status >= 500,
+    res.status,
+    error?.code ?? "UNKNOWN_ERROR",
+    error?.message ?? `Request failed (HTTP ${res.status}).`,
+    error?.retryable ?? res.status >= 500,
     error?.details,
   );
 }
 
-const leadPath = (id: string) => `/api/leads/${encodeURIComponent(id)}`;
+const leadUrl = (id: string) => `/api/leads/${encodeURIComponent(id)}`;
 
 export const leadsApi = {
   list(params: LeadListParams): Promise<LeadListResult> {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
-      if (value !== undefined && value !== "") query.set(key, String(value));
+      if (value) query.set(key, String(value));
     }
     return request(`/api/leads?${query}`);
   },
-  get: (id: string): Promise<LeadDto> => request(leadPath(id)),
+  get: (id: string): Promise<LeadDto> => request(leadUrl(id)),
   create: (input: LeadInput): Promise<LeadDto> =>
     request("/api/leads", { method: "POST", body: JSON.stringify(input) }),
   update: (id: string, patch: Partial<LeadInput> & { status?: LeadStatus }): Promise<LeadDto> =>
-    request(leadPath(id), { method: "PATCH", body: JSON.stringify(patch) }),
-  remove: (id: string): Promise<{ id: string }> => request(leadPath(id), { method: "DELETE" }),
+    request(leadUrl(id), { method: "PATCH", body: JSON.stringify(patch) }),
+  remove: (id: string): Promise<{ id: string }> => request(leadUrl(id), { method: "DELETE" }),
 };
 
-/** SWR cache keys, so every component refreshes the same data the same way. */
+// SWR cache keys.
 export const leadKeys = {
   list: (params: LeadListParams) => ["leads", params] as const,
   detail: (id: string) => ["lead", id] as const,

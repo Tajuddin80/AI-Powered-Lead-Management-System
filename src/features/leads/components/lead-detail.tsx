@@ -19,11 +19,10 @@ import type { LeadDto } from "@/features/leads/types";
 
 type Notice = { tone: "success" | "error"; text: string } | null;
 
-/** One lead: details, status pipeline actions, edit and delete. */
 export function LeadDetail({ id }: { id: string }) {
   const router = useRouter();
   const { mutate: mutateGlobal } = useSWRConfig();
-  const { data: lead, error, isLoading, mutate } = useSWR(leadKeys.detail(id), ([, leadId]) => leadsApi.get(leadId));
+  const { data: lead, error, isLoading, mutate } = useSWR<LeadDto, ApiError>(leadKeys.detail(id), () => leadsApi.get(id));
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -31,62 +30,52 @@ export function LeadDetail({ id }: { id: string }) {
 
   if (isLoading) return <LeadDetailSkeleton />;
 
-  if (error && !lead) {
-    if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-      return (
-        <div className="flex flex-col items-start gap-4">
-          <BackLink />
-          <Alert tone="info" title="Lead not found">
-            It may have been deleted, or the link is wrong.
-          </Alert>
-        </div>
-      );
-    }
+  if (!lead) {
+    const notFound = error?.status === 404 || error?.status === 400;
     return (
       <div className="flex flex-col items-start gap-4">
         <BackLink />
-        <Alert
-          tone="error"
-          title="Couldn't load this lead"
-          action={<Button size="sm" variant="secondary" onClick={() => mutate()}>Retry</Button>}
-        >
-          {error instanceof Error ? error.message : "Unknown error"}
-        </Alert>
+        {notFound ? (
+          <Alert tone="info" title="Lead not found">
+            It may have been deleted, or the link is wrong.
+          </Alert>
+        ) : (
+          <Alert
+            tone="error"
+            title="Couldn't load this lead"
+            action={<Button size="sm" variant="secondary" onClick={() => mutate()}>Retry</Button>}
+          >
+            {error?.message}
+          </Alert>
+        )}
       </div>
     );
   }
 
-  if (!lead) return null;
-
   async function changeStatus(to: LeadStatus) {
-    if (!lead) return;
     setPendingAction(to);
     setNotice(null);
     try {
-      const updated = await leadsApi.update(lead.id, { status: to });
+      const updated = await leadsApi.update(id, { status: to });
       await Promise.all([mutate(updated, { revalidate: false }), mutateGlobal(leadKeys.isList)]);
       setNotice({ tone: "success", text: `Status changed to ${LEAD_STATUS_LABELS[to]}.` });
     } catch (err) {
-      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't change the status." });
-      // If someone else changed the lead, show its latest state.
-      if (err instanceof ApiError && (err.code === "LEAD_MODIFIED" || err.code === "INVALID_STATUS_TRANSITION")) {
-        await mutate();
-      }
+      setNotice({ tone: "error", text: (err as ApiError).message });
+      await mutate(); // the lead may have changed in the meantime, show the latest version
     } finally {
       setPendingAction(null);
     }
   }
 
   async function deleteLead() {
-    if (!lead) return;
     setPendingAction("delete");
     setNotice(null);
     try {
-      await leadsApi.remove(lead.id);
+      await leadsApi.remove(id);
       await mutateGlobal(leadKeys.isList);
       router.push("/");
     } catch (err) {
-      setNotice({ tone: "error", text: err instanceof Error ? err.message : "Couldn't delete the lead." });
+      setNotice({ tone: "error", text: (err as ApiError).message });
       setPendingAction(null);
     }
   }
