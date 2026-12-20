@@ -1,26 +1,78 @@
 @import "tailwindcss";
 
+/*
+ * Brand theme: black, white and lime green.
+ * Dark is the default look (and what you get without JavaScript);
+ * [data-theme="light"] on <html> switches every token at once. Components
+ * use only these tokens (bg-background, text-accent-text, ...), never raw
+ * colours, so both themes stay consistent.
+ *
+ * Contrast (WCAG AA needs 4.5:1 for text):
+ *   dark:  white on black 21:1 · lime-400 on black 13.5:1 · black on lime-400 13.5:1
+ *   light: near-black on white 19.8:1 · lime-800 text on white 7.9:1 · black on lime-500 10.9:1
+ */
 :root {
+  --background: #000000;
+  --surface: #0a0a0a;
+  --surface-raised: #141414;
+  --foreground: #ffffff;
+  --muted: #a3a3a3;
+  --border: #262626;
+  --border-strong: #404040;
+  --accent: #a3e635; /* lime-400: CTA background */
+  --accent-hover: #bef264; /* lime-300 */
+  --accent-foreground: #000000; /* text on the CTA */
+  --accent-text: #a3e635; /* lime text on the page background */
+  --accent-soft: rgb(163 230 53 / 0.12);
+  --danger: #f87171;
+  --danger-soft: rgb(248 113 113 / 0.12);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
   --background: #ffffff;
-  --foreground: #171717;
+  --surface: #fafafa;
+  --surface-raised: #ffffff;
+  --foreground: #0a0a0a;
+  --muted: #525252;
+  --border: #e5e5e5;
+  --border-strong: #d4d4d4;
+  --accent: #84cc16; /* lime-500 */
+  --accent-hover: #a3e635;
+  --accent-foreground: #000000;
+  --accent-text: #3f6212; /* lime-800: lime-500 text on white would be unreadable */
+  --accent-soft: rgb(132 204 22 / 0.14);
+  --danger: #dc2626;
+  --danger-soft: rgb(220 38 38 / 0.08);
+  color-scheme: light;
 }
 
 @theme inline {
   --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
   --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* One visible focus style everywhere, in the accent colour. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
