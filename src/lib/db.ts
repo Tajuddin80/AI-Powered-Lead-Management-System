@@ -16,6 +16,11 @@ function createClient(): PrismaClient {
     // Fail fast when the database is down, so /api/health answers 503
     // in seconds instead of hanging on the default (no) timeout.
     connectionTimeoutMillis: 5_000,
+    // Keep idle connections open for a minute (pg's default is 10 s). A new
+    // TLS connection to a hosted database usually takes ~250 ms but
+    // occasionally stalls for several seconds, so reusing warm connections
+    // avoids most of those stalls.
+    idleTimeoutMillis: 60_000,
   });
   return new PrismaClient({
     adapter,

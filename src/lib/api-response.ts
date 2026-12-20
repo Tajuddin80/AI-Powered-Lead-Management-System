@@ -1,5 +1,7 @@
+import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
-import { toErrorBody, type ApiErrorBody } from "@/lib/errors";
+import { isDatabaseUnavailableError } from "@/lib/db-errors";
+import { AppError, toErrorBody, type ApiErrorBody } from "@/lib/errors";
 
 export interface ApiSuccessBody<T> {
   success: true;
@@ -12,11 +14,44 @@ export function successResponse<T>(data: T, status = 200) {
 
 /** Converts any thrown value into the standard error response. Logs 5xx errors. */
 export function errorResponse(err: unknown) {
-  const { status, body } = toErrorBody(err);
+  const { status, body } = toErrorBody(classifyInfrastructureError(err));
   if (status >= 500) {
     logServerError(body.error.code, err);
   }
   return NextResponse.json<ApiErrorBody>(body, { status });
+}
+
+/**
+ * Wraps a route handler so every thrown error becomes the standard JSON
+ * error response, instead of each route repeating try/catch.
+ */
+export function withErrorHandling<Args extends unknown[]>(
+  handler: (...args: Args) => Promise<Response>,
+) {
+  return async (...args: Args): Promise<Response> => {
+    try {
+      return await handler(...args);
+    } catch (err) {
+      // Next.js uses thrown errors for control flow (e.g. stopping a
+      // prerender); those must reach Next.js, not become a 500.
+      unstable_rethrow(err);
+      return errorResponse(err);
+    }
+  };
+}
+
+/** An unreachable database is an outage (503, retryable), not a server bug (500). */
+function classifyInfrastructureError(err: unknown): unknown {
+  if (!(err instanceof AppError) && isDatabaseUnavailableError(err)) {
+    return new AppError({
+      code: "DATABASE_UNAVAILABLE",
+      message: "The database is currently unreachable. Please try again shortly.",
+      status: 503,
+      retryable: true,
+      cause: err,
+    });
+  }
+  return err;
 }
 
 function logServerError(code: string, err: unknown) {

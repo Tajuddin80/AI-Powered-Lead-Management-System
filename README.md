@@ -64,6 +64,22 @@ Defined and validated in [src/lib/env.ts](src/lib/env.ts). Invalid or missing va
 
 `.env` is git-ignored. Only `.env.example` (no real secrets) is committed.
 
+## Architecture
+
+A single Next.js app serves both the UI and a JSON REST API. Each request flows through the same layers:
+
+```text
+route handler (src/app/api/**/route.ts)    thin: parse input → call the service → respond
+  → Zod schemas (src/features/*/schemas.ts)  validate and normalise input; shared with the UI
+  → service (src/features/*/server/*.ts)     business rules: uniqueness, status pipeline, concurrency
+  → Prisma client → PostgreSQL               constraints in the database back up the rules
+errors → AppError → withErrorHandling()      one consistent JSON error envelope for every route
+```
+
+- **Feature folders** (`src/features/leads/`) keep a feature's schemas, rules, types and server code together. Files outside `server/` are client-safe, so the UI reuses the same validation and status rules as the API.
+- **The database is the last line of defence:** the API checks rules for clear error messages, and unique indexes and CHECK constraints still hold if two requests race.
+- **Lost updates are prevented** with optimistic concurrency: an update only applies if the lead hasn't changed since it was read (`409 LEAD_MODIFIED` otherwise).
+
 ## API conventions
 
 Every API route returns the same envelope, so clients handle responses in one place:
@@ -80,9 +96,75 @@ Every API route returns the same envelope, so clients handle responses in one pl
 - `retryable: true` means the same request may succeed later (e.g. the database was briefly down).
 - Unexpected errors return a generic `500 INTERNAL_ERROR`; stack traces, SQL and customer data never reach the client. In production, server logs record only the error type, because database driver messages can contain customer data.
 
-| Endpoint | Responses |
+### Endpoints
+
+| Method and path | What it does | Success | Errors |
+| --- | --- | --- | --- |
+| `GET /api/health` | Checks the database connection | `200` | `503` |
+| `GET /api/leads` | Lists leads, newest first. Query: `status`, `q` (searches name, email, company), `page`, `pageSize` (max 100) | `200` `{ items, pagination, statusCounts }` | `400` |
+| `POST /api/leads` | Creates a lead (always starts as `NEW`) | `201` lead | `400`, `409`, `413` |
+| `GET /api/leads/:id` | Fetches one lead | `200` lead | `400`, `404` |
+| `PATCH /api/leads/:id` | Updates any subset of fields, including `status` | `200` lead | `400`, `404`, `409`, `413` |
+| `DELETE /api/leads/:id` | Deletes the lead and its analysis/sync history | `200` `{ id }` | `400`, `404` |
+
+Any endpoint can also return `503 DATABASE_UNAVAILABLE` (retryable) or `500 INTERNAL_ERROR`.
+
+### Error codes
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | 400 | Body, query or ID failed validation; `details` lists `{ field, message }` per problem. |
+| `INVALID_JSON` | 400 | The body isn't valid JSON. |
+| `PAYLOAD_TOO_LARGE` | 413 | The body is over 64 KB. |
+| `NOT_FOUND` | 404 | No lead with that ID. |
+| `EMAIL_ALREADY_EXISTS` | 409 | Another lead uses this email (compared after trimming and lower-casing). |
+| `INVALID_STATUS_TRANSITION` | 409 | The status change breaks the pipeline rules; `details.allowed` lists the valid moves. |
+| `LEAD_MODIFIED` | 409 | The lead changed while the update ran (retryable: reload and try again). |
+| `DATABASE_UNAVAILABLE` | 503 | The database can't be reached right now (retryable). |
+| `INTERNAL_ERROR` | 500 | Unexpected error; details are logged on the server, never returned. |
+
+### Lead fields
+
+| Field | Rules |
 | --- | --- |
-| `GET /api/health` | `200` database reachable · `503 DATABASE_UNAVAILABLE` (retryable) when it isn't (5 s connection timeout) |
+| `firstName` | Required, 1–100 characters |
+| `lastName` | Optional, up to 100 characters |
+| `email` | Required, valid email, up to 254 characters; stored trimmed and lower-cased; unique |
+| `phone` | Optional; 7–15 digits, and only spaces and `+ ( ) - .` besides digits |
+| `company` | Optional, up to 200 characters |
+| `message` | Required, 1–5,000 characters |
+| `status` | `NEW` → `CONTACTED` → `QUALIFIED` → `CLOSED`; set only through `PATCH` |
+
+Text is trimmed, and an empty optional field is stored as `null`. Unknown fields are rejected, so clients can't set server-owned values such as `status` on create.
+
+### Status pipeline
+
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  NEW --> CONTACTED
+  CONTACTED --> QUALIFIED
+  QUALIFIED --> CONTACTED : qualification fell through
+  NEW --> CLOSED
+  CONTACTED --> CLOSED
+  QUALIFIED --> CLOSED
+  CLOSED --> CONTACTED : reopen
+```
+
+A lead must be contacted before it can be qualified, and any open lead can be closed. The rules live in [src/features/leads/status.ts](src/features/leads/status.ts), shared by the API and the UI.
+
+### Example
+
+```bash
+curl -X POST http://localhost:3000/api/leads \
+  -H 'content-type: application/json' \
+  -d '{"firstName":"Jane","lastName":"Doe","email":"jane@acme.com","company":"Acme","message":"We need a demo for 20 reps."}'
+
+curl 'http://localhost:3000/api/leads?status=NEW&q=acme&page=1&pageSize=20'
+
+curl -X PATCH http://localhost:3000/api/leads/<id> \
+  -H 'content-type: application/json' -d '{"status":"CONTACTED"}'
+```
 
 ## Database design
 
@@ -138,18 +220,30 @@ Prisma's schema language can't express these rules, so they're hand-written at t
 ├── prisma.config.ts           # Prisma CLI config: schema, migrations, DATABASE_URL
 ├── src/
 │   ├── app/
-│   │   ├── api/health/route.ts  # GET /api/health
+│   │   ├── api/
+│   │   │   ├── health/route.ts      # GET /api/health
+│   │   │   └── leads/
+│   │   │       ├── route.ts         # GET (list) and POST /api/leads
+│   │   │       └── [id]/route.ts    # GET, PATCH and DELETE /api/leads/:id
 │   │   ├── layout.tsx
-│   │   └── page.tsx             # placeholder home page
+│   │   └── page.tsx
+│   ├── features/leads/
+│   │   ├── schemas.ts         # Zod validation for lead input (shared with the UI)
+│   │   ├── status.ts          # status pipeline rules (shared with the UI)
+│   │   ├── types.ts           # API response types
+│   │   └── server/lead-service.ts  # business rules + database access (server-only)
 │   ├── generated/prisma/      # generated Prisma client (git-ignored)
 │   └── lib/
-│       ├── api-response.ts    # successResponse / errorResponse helpers
+│       ├── api-response.ts    # response envelope + withErrorHandling() for routes
 │       ├── db.ts              # shared PrismaClient (pg driver adapter)
+│       ├── db-errors.ts       # classifies Prisma/pg errors (outage, duplicate, not found)
 │       ├── env.ts             # Zod-validated environment config
-│       └── errors.ts          # AppError + error → HTTP response mapping
+│       ├── errors.ts          # AppError, error codes, error → HTTP mapping
+│       └── http.ts            # safe JSON body reading (size limit, invalid JSON)
 ├── tests/
-│   ├── db/schema.int.test.ts  # database integration tests (npm run test:int)
-│   └── setup/load-env.ts      # loads .env for integration tests
+│   ├── api/leads.int.test.ts  # API integration tests through the real route handlers
+│   ├── db/schema.int.test.ts  # database integration tests (constraints, cascades)
+│   └── setup/                 # loads .env and warms the DB connection for integration tests
 ├── docs/
 │   └── AI_USAGE.md            # AI tools used, per step
 ├── docker-compose.yml         # local PostgreSQL 16
@@ -160,12 +254,18 @@ Prisma's schema language can't express these rules, so they're hand-written at t
 
 - [x] **Step 1:** Project setup (Next.js, Prisma 7 + PostgreSQL, env validation, API error format, health check, tests)
 - [x] **Step 2:** Database schema (leads, AI analyses, integrations, sync events, integrity constraints)
-- [ ] **Step 3:** Lead CRUD API
+- [x] **Step 3:** Lead CRUD API (validation, status pipeline, search and pagination, concurrency-safe updates)
 - [ ] **Step 4:** Leads UI
 - [ ] **Step 5:** Gemini AI analysis
 - [ ] **Step 6:** Third-party integration
 - [ ] **Step 7:** Tests / CI hardening
 - [ ] **Step 8:** Deployment + final docs
+
+## Known limitations
+
+- **No authentication.** Anyone who can reach the app can read and change leads. A real deployment would add login and role-based access before storing customer data.
+- **Hosted database connections occasionally stall.** Measured from development: a new connection to the hosted Prisma Postgres database usually takes ~250 ms, but about 1 in 12 stalled for several seconds in the TLS/gateway phase (DNS and TCP were fast). The 5-second connect timeout turns a stall into a retryable `503`, and pooled connections are kept open for 60 s so most requests reuse one.
+- **Search** uses case-insensitive `contains` matching without a dedicated index, which is fine for thousands of leads, not millions.
 
 ## AI usage
 
