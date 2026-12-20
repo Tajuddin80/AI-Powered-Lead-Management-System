@@ -13,6 +13,13 @@ const envSchema = z.object({
     .trim()
     .min(1, MISSING)
     .regex(/^postgres(ql)?:\/\//, "must be a postgres:// or postgresql:// URL"),
+  // Optional: without a key the app works, but AI analyses fail with CONFIG_ERROR.
+  GEMINI_API_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -28,6 +28,10 @@ export default defineConfig({
           // The database may be remote, so allow for network round-trips.
           testTimeout: 30_000,
           hookTimeout: 30_000,
+          // New connections to the hosted dev database occasionally stall past
+          // the 5 s connect timeout. Retry a failed test once so that doesn't
+          // fail the run; a real bug fails both attempts.
+          retry: 1,
           // Test files share one database; run them one at a time.
           fileParallelism: false,
         },

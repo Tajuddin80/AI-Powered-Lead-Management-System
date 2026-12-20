@@ -1,5 +1,6 @@
 // Browser client for /api/leads. Unwraps the { success, data | error }
 // envelope and throws ApiError for every failure, network errors included.
+import type { AnalysisDto, LeadCategory } from "@/features/analysis/types";
 import type { LeadStatus } from "@/features/leads/status";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
 
@@ -39,6 +40,7 @@ export interface LeadInput {
 
 export interface LeadListParams {
   status?: LeadStatus;
+  category?: LeadCategory;
   q?: string;
   page?: number;
   pageSize?: number;
@@ -82,11 +84,14 @@ export const leadsApi = {
   update: (id: string, patch: Partial<LeadInput> & { status?: LeadStatus }): Promise<LeadDto> =>
     request(leadUrl(id), { method: "PATCH", body: JSON.stringify(patch) }),
   remove: (id: string): Promise<{ id: string }> => request(leadUrl(id), { method: "DELETE" }),
+  analyze: (id: string): Promise<LeadDto> => request(`${leadUrl(id)}/analyze`, { method: "POST" }),
+  analyses: (id: string): Promise<AnalysisDto[]> => request(`${leadUrl(id)}/analyses`),
 };
 
 // SWR cache keys.
 export const leadKeys = {
   list: (params: LeadListParams) => ["leads", params] as const,
   detail: (id: string) => ["lead", id] as const,
+  analyses: (id: string, latestRun?: string) => ["analyses", id, latestRun] as const,
   isList: (key: unknown) => Array.isArray(key) && key[0] === "leads",
 };
