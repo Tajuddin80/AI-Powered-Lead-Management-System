@@ -11,8 +11,9 @@ A small lead management system for a sales team. You can create, view, update an
 | **Prisma 7** + `@prisma/adapter-pg` | Type-safe queries and versioned migrations; v7 talks to Postgres through the standard `pg` driver (no Rust engine binary). |
 | **Zod 4** | One schema gives runtime validation of untrusted input *and* the TypeScript type. |
 | **Vitest 5** | Fast, ESM-native test runner that handles TypeScript without extra config. |
-| **Tailwind CSS 4** | Quick, consistent styling without a component library; UI polish isn't the focus. |
-| **Google Gemini** (Step 4) | AI provider for lead analysis with structured JSON output. |
+| **Tailwind CSS 4** | Quick, consistent styling without a component library; the theme is a handful of CSS variables. |
+| **SWR** | Small data-fetching library for the UI: caching, loading/error states and refreshing lists after edits, without hand-written fetch effects. |
+| **Google Gemini** (Step 5) | AI provider for lead analysis with structured JSON output. |
 
 ## Prerequisites
 
@@ -27,9 +28,10 @@ docker compose up -d     # 2. start PostgreSQL 16 on localhost:5432 (skip if DAT
 npm install              # 3. install dependencies (also runs `prisma generate`)
 npm run db:deploy        # 4. create the tables by applying prisma/migrations
 npm run dev              # 5. start the app on http://localhost:3000
+npm run seed:demo        # 6. optional, in a second terminal: add 8 fictional demo leads
 ```
 
-Then open <http://localhost:3000/api/health>. You should see:
+Then open <http://localhost:3000> for the app. To check the API and database connection, open <http://localhost:3000/api/health>; you should see:
 
 ```json
 { "success": true, "data": { "status": "ok", "database": "up" } }
@@ -51,6 +53,7 @@ Then open <http://localhost:3000/api/health>. You should see:
 | `npm run test:int` | Run the database integration tests against `DATABASE_URL`. Needs a migrated database; creates its own `@test.local` rows and deletes them afterwards. |
 | `npm run db:migrate` | Create and apply a migration in development (`prisma migrate dev`). |
 | `npm run db:deploy` | Apply pending migrations in production (`prisma migrate deploy`). |
+| `npm run seed:demo` | Add 8 fictional demo leads through the API (the app must be running; set `APP_URL` for another host). Safe to re-run. |
 | `postinstall` | Runs `prisma generate` automatically after `npm install`. |
 
 ## Environment variables
@@ -76,9 +79,24 @@ route handler (src/app/api/**/route.ts)    thin: parse input → call the servic
 errors → AppError → withErrorHandling()      one consistent JSON error envelope for every route
 ```
 
-- **Feature folders** (`src/features/leads/`) keep a feature's schemas, rules, types and server code together. Files outside `server/` are client-safe, so the UI reuses the same validation and status rules as the API.
+- **The UI uses the same REST API** as any other client (through `api-client.ts` and SWR), so every screen also exercises the API.
+- **Feature folders** (`src/features/leads/`) keep a feature's schemas, rules, types, UI components and server code together. Files outside `server/` are client-safe, so the UI reuses the same validation and status rules as the API.
 - **The database is the last line of defence:** the API checks rules for clear error messages, and unique indexes and CHECK constraints still hold if two requests race.
 - **Lost updates are prevented** with optimistic concurrency: an update only applies if the lead hasn't changed since it was read (`409 LEAD_MODIFIED` otherwise).
+
+## User interface
+
+| Dark (default) | Light |
+| --- | --- |
+| ![Leads dashboard, dark theme](docs/screenshots/dashboard-dark.png) | ![Leads dashboard, light theme](docs/screenshots/dashboard-light.png) |
+| ![Lead detail with pipeline actions](docs/screenshots/lead-detail.png) | ![Lead form showing a duplicate-email error from the API](docs/screenshots/lead-form-errors.png) |
+
+- **Leads dashboard** (`/`): status filter tabs with live counts, search by name, email or company, and pagination. Filters live in the URL, so a filtered view can be bookmarked or shared and the back button works.
+- **New lead** (`/leads/new`) and **edit**: the shared Zod schema validates as you submit, server-side errors (such as a duplicate email) appear on the matching field, and focus moves to the first invalid field.
+- **Lead detail** (`/leads/:id`): contact details and message, a pipeline view, and buttons for **only the status moves the rules allow** (the main forward move is the lime call to action). Deleting needs a confirmation.
+- **States:** loading skeletons, empty and "no results" states, and error messages with a Retry button when an error is retryable (e.g. the database was briefly unreachable).
+- **Theme:** black, white and lime green. Dark is the default; the toggle switches to light mode and remembers the choice. A small inline script applies it before the first paint, so there's no flash. All colours are CSS variables in [globals.css](src/app/globals.css), with text contrast checked against WCAG AA.
+- **Responsive:** on phones the table collapses to name and status, with no sideways scrolling.
 
 ## API conventions
 
@@ -225,9 +243,15 @@ Prisma's schema language can't express these rules, so they're hand-written at t
 │   │   │   └── leads/
 │   │   │       ├── route.ts         # GET (list) and POST /api/leads
 │   │   │       └── [id]/route.ts    # GET, PATCH and DELETE /api/leads/:id
-│   │   ├── layout.tsx
-│   │   └── page.tsx
+│   │   ├── leads/new/page.tsx       # create-lead page
+│   │   ├── leads/[id]/page.tsx      # lead detail page
+│   │   ├── layout.tsx               # header, theme toggle, footer
+│   │   ├── globals.css              # theme tokens (dark/light)
+│   │   └── page.tsx                 # leads dashboard
+│   ├── components/            # theme toggle and shared UI building blocks
 │   ├── features/leads/
+│   │   ├── components/        # dashboard, form, detail, status badge
+│   │   ├── api-client.ts      # browser client for /api/leads (typed errors)
 │   │   ├── schemas.ts         # Zod validation for lead input (shared with the UI)
 │   │   ├── status.ts          # status pipeline rules (shared with the UI)
 │   │   ├── types.ts           # API response types
@@ -244,8 +268,10 @@ Prisma's schema language can't express these rules, so they're hand-written at t
 │   ├── api/leads.int.test.ts  # API integration tests through the real route handlers
 │   ├── db/schema.int.test.ts  # database integration tests (constraints, cascades)
 │   └── setup/                 # loads .env and warms the DB connection for integration tests
+├── scripts/seed-demo.mjs      # demo data through the API (npm run seed:demo)
 ├── docs/
-│   └── AI_USAGE.md            # AI tools used, per step
+│   ├── AI_USAGE.md            # AI tools used, per step
+│   └── screenshots/           # UI screenshots used in this README
 ├── docker-compose.yml         # local PostgreSQL 16
 └── vitest.config.mts          # "unit" and "int" test projects
 ```
@@ -255,7 +281,7 @@ Prisma's schema language can't express these rules, so they're hand-written at t
 - [x] **Step 1:** Project setup (Next.js, Prisma 7 + PostgreSQL, env validation, API error format, health check, tests)
 - [x] **Step 2:** Database schema (leads, AI analyses, integrations, sync events, integrity constraints)
 - [x] **Step 3:** Lead CRUD API (validation, status pipeline, search and pagination, concurrency-safe updates)
-- [ ] **Step 4:** Leads UI
+- [x] **Step 4:** Leads UI (dashboard, create/edit, detail with pipeline actions, dark/light theme, responsive)
 - [ ] **Step 5:** Gemini AI analysis
 - [ ] **Step 6:** Third-party integration
 - [ ] **Step 7:** Tests / CI hardening
