@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, leadsApi } from "@/features/leads/api-client";
+import { leadsApi, type ApiError } from "@/features/leads/api-client";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 function respondWith(status: number, body: unknown) {
-  const fetchMock = vi.fn(async () =>
+  const fetchMock = vi.fn<(url: string) => Promise<Response>>(async () =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), { status }),
   );
   vi.stubGlobal("fetch", fetchMock);
@@ -14,12 +14,12 @@ function respondWith(status: number, body: unknown) {
 }
 
 async function rejectionOf(promise: Promise<unknown>): Promise<ApiError> {
-  const err = await promise.then(
-    () => undefined,
-    (e: unknown) => e,
-  );
-  if (!(err instanceof ApiError)) throw new Error("expected an ApiError");
-  return err;
+  try {
+    await promise;
+  } catch (err) {
+    return err as ApiError;
+  }
+  throw new Error("expected the request to fail");
 }
 
 describe("leadsApi", () => {
@@ -27,7 +27,7 @@ describe("leadsApi", () => {
     const fetchMock = respondWith(200, { success: true, data: { items: [] } });
 
     await expect(leadsApi.list({ status: "NEW", q: "acme", page: 2, pageSize: 10 })).resolves.toEqual({ items: [] });
-    expect(fetchMock).toHaveBeenCalledWith("/api/leads?status=NEW&q=acme&page=2&pageSize=10", expect.anything());
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/leads?status=NEW&q=acme&page=2&pageSize=10");
   });
 
   it("turns an error envelope into an ApiError with per-field messages", async () => {

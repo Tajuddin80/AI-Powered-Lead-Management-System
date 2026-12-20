@@ -1,7 +1,4 @@
-/**
- * Lead shapes returned by the API. Client-safe: the UI imports these types.
- * Dates are ISO 8601 strings because that's what JSON carries.
- */
+// Shapes returned by the API (dates are ISO strings in JSON).
 import type { LeadStatus } from "@/features/leads/status";
 
 export interface LeadDto {
@@ -27,6 +24,5 @@ export interface Pagination {
 export interface LeadListResult {
   items: LeadDto[];
   pagination: Pagination;
-  /** Leads per status for the current search, ignoring the status filter (for filter tabs). */
-  statusCounts: Record<LeadStatus, number>;
+  statusCounts: Record<LeadStatus, number>; // ignores the status filter, for the tab counts
 }

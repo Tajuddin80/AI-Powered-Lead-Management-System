@@ -1,33 +1,23 @@
 import { ZodError } from "zod";
 
-/**
- * Error codes the API can return. Clients branch on `code`, never on
- * `message`, so messages can change freely. New codes are added here as
- * features land.
- */
+// Clients should branch on `code`, not on the message text.
 export type ErrorCode =
-  | "VALIDATION_ERROR" // 400: body, query or route params failed validation
-  | "INVALID_JSON" // 400: request body is not valid JSON
-  | "PAYLOAD_TOO_LARGE" // 413: request body exceeds the size limit
-  | "NOT_FOUND" // 404: no resource with that ID
-  | "EMAIL_ALREADY_EXISTS" // 409: another lead already uses this email
-  | "INVALID_STATUS_TRANSITION" // 409: status change not allowed by the pipeline rules
-  | "LEAD_MODIFIED" // 409: the lead changed while the update ran; reload and retry
-  | "DATABASE_UNAVAILABLE" // 503: database unreachable; retry later
-  | "INTERNAL_ERROR"; // 500: unexpected server error
-
-export interface ErrorDetail {
-  field: string;
-  message: string;
-}
+  | "VALIDATION_ERROR" // 400
+  | "INVALID_JSON" // 400
+  | "PAYLOAD_TOO_LARGE" // 413
+  | "NOT_FOUND" // 404
+  | "EMAIL_ALREADY_EXISTS" // 409
+  | "INVALID_STATUS_TRANSITION" // 409
+  | "LEAD_MODIFIED" // 409, reload and retry
+  | "DATABASE_UNAVAILABLE" // 503, retry later
+  | "INTERNAL_ERROR"; // 500
 
 export interface ApiErrorBody {
   success: false;
   error: {
     code: ErrorCode;
     message: string;
-    /** True when the same request may succeed if retried later. */
-    retryable: boolean;
+    retryable: boolean; // true if the same request may work later
     details?: unknown;
   };
 }
@@ -38,14 +28,10 @@ interface AppErrorOptions {
   status: number;
   retryable?: boolean;
   details?: unknown;
-  /** The underlying error. Kept for server-side debugging, never sent to clients. */
-  cause?: unknown;
+  cause?: unknown; // for server logs only, never sent to the client
 }
 
-/**
- * An error that is safe to show to API clients. Its message and details are
- * returned as-is, so they must never contain secrets or customer data.
- */
+// An error whose message and details are safe to send to the client.
 export class AppError extends Error {
   readonly code: ErrorCode;
   readonly status: number;
@@ -62,28 +48,18 @@ export class AppError extends Error {
   }
 }
 
-/** Maps any thrown value to an HTTP status and the standard error body. */
 export function toErrorBody(err: unknown): { status: number; body: ApiErrorBody } {
   if (err instanceof AppError) {
     return {
       status: err.status,
       body: {
         success: false,
-        error: {
-          code: err.code,
-          message: err.message,
-          retryable: err.retryable,
-          ...(err.details === undefined ? {} : { details: err.details }),
-        },
+        error: { code: err.code, message: err.message, retryable: err.retryable, details: err.details },
       },
     };
   }
 
   if (err instanceof ZodError) {
-    const details: ErrorDetail[] = err.issues.map((issue) => ({
-      field: issue.path.length > 0 ? issue.path.map(String).join(".") : "(root)",
-      message: issue.message,
-    }));
     return {
       status: 400,
       body: {
@@ -92,14 +68,17 @@ export function toErrorBody(err: unknown): { status: number; body: ApiErrorBody 
           code: "VALIDATION_ERROR",
           message: "The request contains invalid fields.",
           retryable: false,
-          details,
+          details: err.issues.map((issue) => ({
+            field: issue.path.join(".") || "(root)",
+            message: issue.message,
+          })),
         },
       },
     };
   }
 
-  // Unknown errors (driver errors, bugs, ...) can carry SQL, stack traces
-  // or customer data in their message, so clients only get a generic message.
+  // Anything else could contain SQL, stack traces or customer data, so the
+  // client only gets a generic message. The real error is logged on the server.
   return {
     status: 500,
     body: {

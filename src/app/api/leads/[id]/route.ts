@@ -6,25 +6,23 @@ import { readJsonBody } from "@/lib/http";
 
 type Context = RouteContext<"/api/leads/[id]">;
 
-/** Validates the :id segment (400 if it isn't a UUID, before touching the database). */
-async function leadIdFrom(context: Context): Promise<string> {
+// 400 for a malformed id, before we query the database.
+async function getId(context: Context) {
   return leadIdParamsSchema.parse(await context.params).id;
 }
 
-/** GET /api/leads/:id */
 export const GET = withErrorHandling(async (_request: NextRequest, context: Context) => {
   await connection();
-  return successResponse(await getLead(await leadIdFrom(context)));
+  return successResponse(await getLead(await getId(context)));
 });
 
-/** PATCH /api/leads/:id: partial update, including status changes (pipeline rules apply). */
 export const PATCH = withErrorHandling(async (request: NextRequest, context: Context) => {
-  const id = await leadIdFrom(context);
+  const id = await getId(context);
   const patch = leadUpdateSchema.parse(await readJsonBody(request));
   return successResponse(await updateLead(id, patch));
 });
 
-/** DELETE /api/leads/:id: also removes the lead's analyses and integration history (cascade). */
+// Analyses and sync history are removed with the lead (ON DELETE CASCADE).
 export const DELETE = withErrorHandling(async (_request: NextRequest, context: Context) => {
-  return successResponse(await deleteLead(await leadIdFrom(context)));
+  return successResponse(await deleteLead(await getId(context)));
 });

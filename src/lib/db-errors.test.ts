@@ -31,20 +31,8 @@ describe("isDatabaseUnavailableError", () => {
 });
 
 describe("isUniqueViolation", () => {
-  const emailConflict = prismaError("P2002", {
-    driverAdapterError: {
-      name: "DriverAdapterError",
-      cause: { kind: "UniqueConstraintViolation", constraint: { index: "leads_email_key" } },
-    },
-  });
-
-  it("matches P2002, optionally on a specific index", () => {
-    expect(isUniqueViolation(emailConflict)).toBe(true);
-    expect(isUniqueViolation(emailConflict, "leads_email_key")).toBe(true);
-    expect(isUniqueViolation(emailConflict, "some_other_key")).toBe(false);
-  });
-
-  it("ignores other errors", () => {
+  it("matches P2002 only", () => {
+    expect(isUniqueViolation(prismaError("P2002"))).toBe(true);
     expect(isUniqueViolation(prismaError("P2025"))).toBe(false);
     expect(isUniqueViolation(new Error("duplicate"))).toBe(false);
   });

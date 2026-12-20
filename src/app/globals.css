@@ -1,15 +1,13 @@
 @import "tailwindcss";
 
+/* `light:` utilities apply when <html data-theme="light"> is set. */
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
 /*
- * Brand theme: black, white and lime green.
- * Dark is the default look (and what you get without JavaScript);
- * [data-theme="light"] on <html> switches every token at once. Components
- * use only these tokens (bg-background, text-accent-text, ...), never raw
- * colours, so both themes stay consistent.
- *
- * Contrast (WCAG AA needs 4.5:1 for text):
- *   dark:  white on black 21:1 · lime-400 on black 13.5:1 · black on lime-400 13.5:1
- *   light: near-black on white 19.8:1 · lime-800 text on white 7.9:1 · black on lime-500 10.9:1
+ * Black, white and lime green. Dark is the default; data-theme="light" on
+ * <html> swaps the tokens. Components only use these tokens, never raw colours.
+ * Text contrast passes WCAG AA in both themes (lime text in light mode uses
+ * lime-800, because lime-500 on white is unreadable).
  */
 :root {
   --background: #000000;

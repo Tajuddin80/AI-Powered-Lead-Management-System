@@ -8,28 +8,22 @@ import { Alert, Button, buttonClasses, Skeleton } from "@/components/ui";
 import { leadKeys, leadsApi, type LeadListParams } from "@/features/leads/api-client";
 import { StatusBadge } from "@/features/leads/components/status-badge";
 import { formatDate, fullName } from "@/features/leads/format";
-import { leadListQuerySchema } from "@/features/leads/schemas";
 import { LEAD_STATUS_LABELS, LEAD_STATUSES, type LeadStatus } from "@/features/leads/status";
 
 const PAGE_SIZE = 10;
-const SEARCH_DEBOUNCE_MS = 300;
 
-/**
- * Leads list with status filter tabs, search and pagination. Filters live in
- * the URL (?status=&q=&page=), so a filtered view can be shared or bookmarked
- * and the back button works.
- */
+// Filters live in the URL (?status=&q=&page=) so a filtered view can be
+// bookmarked and the back button works. A bad value typed into the URL just
+// gets a 400 from the API, shown as an error.
 export function LeadsDashboard() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // The URL is user-editable, so it goes through the same schema as the API.
-  const parsed = leadListQuerySchema.safeParse(Object.fromEntries(searchParams));
   const params: LeadListParams = {
-    status: parsed.success ? parsed.data.status : undefined,
-    q: parsed.success ? parsed.data.q : undefined,
-    page: parsed.success ? parsed.data.page : 1,
+    status: (searchParams.get("status") as LeadStatus) || undefined,
+    q: searchParams.get("q") || undefined,
+    page: Number(searchParams.get("page")) || 1,
     pageSize: PAGE_SIZE,
   };
   const hasFilters = Boolean(params.status || params.q);
@@ -40,34 +34,30 @@ export function LeadsDashboard() {
     { keepPreviousData: true },
   );
 
-  function updateUrl(next: { status?: LeadStatus | null; q?: string | null; page?: number }) {
+  // Changing anything except the page goes back to page 1.
+  function updateUrl(changes: Record<string, string | number | null>) {
     const query = new URLSearchParams(searchParams);
-    for (const key of ["status", "q"] as const) {
-      if (key in next) {
-        const value = next[key];
-        if (value) query.set(key, value);
-        else query.delete(key);
-      }
+    query.delete("page");
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) query.set(key, String(value));
+      else query.delete(key);
     }
-    // Changing a filter starts again from page 1.
-    if (next.page && next.page > 1) query.set("page", String(next.page));
-    else query.delete("page");
     const qs = query.toString();
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }
 
-  // Search: update the input immediately, the URL (and request) after a pause in typing.
+  // Update the input right away, but only search after the user stops typing.
   const [search, setSearch] = useState(params.q ?? "");
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     const timer = searchTimer;
-    return () => clearTimeout(timer.current); // don't rewrite the URL after leaving the page
+    return () => clearTimeout(timer.current); // don't change the URL after leaving the page
   }, []);
 
   function onSearchChange(value: string) {
     setSearch(value);
     clearTimeout(searchTimer.current);
-    searchTimer.current = setTimeout(() => updateUrl({ q: value.trim() || null }), SEARCH_DEBOUNCE_MS);
+    searchTimer.current = setTimeout(() => updateUrl({ q: value.trim() || null }), 300);
   }
 
   function clearFilters() {
@@ -120,15 +110,7 @@ export function LeadsDashboard() {
         </div>
       </div>
 
-      {error && data ? (
-        <Alert tone="error" title="Couldn't refresh the list" action={<Button size="sm" variant="secondary" onClick={() => mutate()}>Retry</Button>}>
-          {error.message}
-        </Alert>
-      ) : null}
-
-      {isLoading && !data ? (
-        <TableSkeleton />
-      ) : error && !data ? (
+      {error ? (
         <Alert
           tone="error"
           title="Couldn't load leads"
@@ -140,9 +122,14 @@ export function LeadsDashboard() {
         >
           {error.message}
         </Alert>
-      ) : data && data.items.length === 0 ? (
+      ) : null}
+
+      {/* While a new filter loads, keep showing the previous rows (keepPreviousData). */}
+      {!data ? (
+        isLoading && <TableSkeleton />
+      ) : data.items.length === 0 ? (
         <EmptyState filtered={hasFilters} onClear={clearFilters} />
-      ) : data ? (
+      ) : (
         <>
           <div className="overflow-x-auto rounded-lg border border-border">
             {/* On phones only Name and Status are columns; the company moves under the name. */}
@@ -182,7 +169,7 @@ export function LeadsDashboard() {
             onPage={(page) => updateUrl({ page })}
           />
         </>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -229,7 +216,7 @@ function Pagination({
   return (
     <nav className="flex flex-wrap items-center justify-between gap-3 text-sm" aria-label="Pagination">
       <span className="text-muted">
-        {total} {total === 1 ? "lead" : "leads"} · page {Math.min(page, Math.max(totalPages, 1))} of {Math.max(totalPages, 1)}
+        {total} {total === 1 ? "lead" : "leads"} · page {page} of {totalPages}
       </span>
       <div className="flex gap-2">
         <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)}>

@@ -81,7 +81,7 @@ errors → AppError → withErrorHandling()      one consistent JSON error envel
 
 - **The UI uses the same REST API** as any other client (through `api-client.ts` and SWR), so every screen also exercises the API.
 - **Feature folders** (`src/features/leads/`) keep a feature's schemas, rules, types, UI components and server code together. Files outside `server/` are client-safe, so the UI reuses the same validation and status rules as the API.
-- **The database is the last line of defence:** the API checks rules for clear error messages, and unique indexes and CHECK constraints still hold if two requests race.
+- **The database enforces what it can:** duplicate emails are caught by the unique index (returned as a clear 409), and CHECK constraints back up the validation.
 - **Lost updates are prevented** with optimistic concurrency: an update only applies if the lead hasn't changed since it was read (`409 LEAD_MODIFIED` otherwise).
 
 ## User interface
@@ -137,7 +137,7 @@ Any endpoint can also return `503 DATABASE_UNAVAILABLE` (retryable) or `500 INTE
 | `NOT_FOUND` | 404 | No lead with that ID. |
 | `EMAIL_ALREADY_EXISTS` | 409 | Another lead uses this email (compared after trimming and lower-casing). |
 | `INVALID_STATUS_TRANSITION` | 409 | The status change breaks the pipeline rules; `details.allowed` lists the valid moves. |
-| `LEAD_MODIFIED` | 409 | The lead changed while the update ran (retryable: reload and try again). |
+| `LEAD_MODIFIED` | 409 | The lead was changed or deleted while the update ran (retryable: reload and try again). |
 | `DATABASE_UNAVAILABLE` | 503 | The database can't be reached right now (retryable). |
 | `INTERNAL_ERROR` | 500 | Unexpected error; details are logged on the server, never returned. |
 

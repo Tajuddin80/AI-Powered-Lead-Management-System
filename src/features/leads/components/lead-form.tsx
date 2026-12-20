@@ -25,17 +25,14 @@ function toInput(lead: LeadDto): LeadInput {
   };
 }
 
-/**
- * Create or edit a lead. Validates instantly with the same Zod schema the API
- * uses, then shows any server-side errors (such as a duplicate email) on the
- * matching field.
- */
+// Create a lead, or edit one when `lead` is passed. Uses the same Zod schema
+// as the API for instant feedback; server errors (e.g. duplicate email) are
+// shown on the matching field.
 export function LeadForm({
   lead,
   onSaved,
   onCancel,
 }: {
-  /** When given, the form edits this lead; otherwise it creates a new one. */
   lead?: LeadDto;
   onSaved?: (lead: LeadDto) => void;
   onCancel?: () => void;
@@ -83,24 +80,22 @@ export function LeadForm({
     setSubmitting(true);
     try {
       const saved = lead ? await leadsApi.update(lead.id, values) : await leadsApi.create(values);
-      // Refresh every cached list and this lead's detail.
       await Promise.all([mutate(leadKeys.isList), mutate(leadKeys.detail(saved.id), saved, { revalidate: false })]);
       if (onSaved) {
         onSaved(saved);
       } else {
-        // With Cache Components, Next.js keeps visited pages mounted (hidden)
-        // so their state survives navigation. Clear the form, or the next
-        // "New lead" would open pre-filled with this lead's details.
+        // Next.js keeps visited pages mounted in the background (Cache
+        // Components), so without this reset the next "New lead" would open
+        // with this lead's details still filled in.
         setValues(EMPTY);
         setErrors({});
         router.push(`/leads/${saved.id}`);
       }
     } catch (err) {
-      if (err instanceof ApiError && Object.keys(err.fieldErrors()).length > 0) {
-        showErrors(err.fieldErrors() as FieldErrors);
-      } else {
-        setFormError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
-      }
+      const apiError = err as ApiError;
+      const fieldErrors = apiError.fieldErrors();
+      if (Object.keys(fieldErrors).length > 0) showErrors(fieldErrors);
+      else setFormError(apiError.message);
     } finally {
       setSubmitting(false);
     }
