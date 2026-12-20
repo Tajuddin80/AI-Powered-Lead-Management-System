@@ -3,12 +3,18 @@ import { ZodError } from "zod";
 /**
  * Error codes the API can return. Clients branch on `code`, never on
  * `message`, so messages can change freely. New codes are added here as
- * features land (e.g. NOT_FOUND with the Lead CRUD API).
+ * features land.
  */
 export type ErrorCode =
-  | "VALIDATION_ERROR"
-  | "DATABASE_UNAVAILABLE"
-  | "INTERNAL_ERROR";
+  | "VALIDATION_ERROR" // 400: body, query or route params failed validation
+  | "INVALID_JSON" // 400: request body is not valid JSON
+  | "PAYLOAD_TOO_LARGE" // 413: request body exceeds the size limit
+  | "NOT_FOUND" // 404: no resource with that ID
+  | "EMAIL_ALREADY_EXISTS" // 409: another lead already uses this email
+  | "INVALID_STATUS_TRANSITION" // 409: status change not allowed by the pipeline rules
+  | "LEAD_MODIFIED" // 409: the lead changed while the update ran; reload and retry
+  | "DATABASE_UNAVAILABLE" // 503: database unreachable; retry later
+  | "INTERNAL_ERROR"; // 500: unexpected server error
 
 export interface ErrorDetail {
   field: string;

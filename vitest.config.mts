@@ -24,7 +24,7 @@ export default defineConfig({
         test: {
           name: "int",
           include: ["tests/**/*.int.test.ts"],
-          setupFiles: ["./tests/setup/load-env.ts"],
+          setupFiles: ["./tests/setup/load-env.ts", "./tests/setup/warm-db.ts"],
           // The database may be remote, so allow for network round-trips.
           testTimeout: 30_000,
           hookTimeout: 30_000,
