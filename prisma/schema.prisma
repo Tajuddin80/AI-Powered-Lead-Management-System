@@ -1,12 +1,226 @@
-// Prisma schema for the AI Lead Management app.
-// Models are added in Step 2 (Lead model + CRUD API).
+// =============================================================================
+// AI Lead Management: database schema (PostgreSQL 16, Prisma 7)
+//
+// Relations (no many-to-many anywhere):
+//   Lead            1 ── N  LeadAnalysis       every AI run is kept (history)
+//   Lead            1 ── 1  LeadAnalysis       pointer to the current (latest completed) analysis
+//   Lead            1 ── N  LeadIntegration    one row per external provider
+//   LeadIntegration 1 ── N  IntegrationEvent   every sync attempt is kept (audit log)
+//
+// Conventions:
+//   - Table and column names are snake_case in Postgres (@map / @@map), camelCase in code.
+//   - IDs are UUIDv7: not guessable in URLs, and time-ordered so B-tree indexes stay compact.
+//   - Timestamps are timestamptz, so they never shift with server time zones.
+//   - String columns have explicit max lengths that match the Zod validation.
+// =============================================================================
 
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
 }
 
-// Prisma 7 reads the connection URL from prisma.config.ts, not from here.
 datasource db {
   provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  CLOSED
+}
+
+enum LeadCategory {
+  HOT
+  WARM
+  COLD
+}
+
+enum AnalysisStatus {
+  PENDING // row created, AI call not started yet
+  PROCESSING // AI call in flight
+  COMPLETED
+  FAILED
+}
+
+enum AnalysisTrigger {
+  LEAD_CREATED
+  LEAD_UPDATED // fields the AI reads were edited
+  MANUAL // user clicked Analyze / Retry
+}
+
+enum AnalysisErrorCode {
+  TIMEOUT
+  RATE_LIMITED
+  REFUSED // model declined to answer (safety)
+  TRUNCATED // output cut off before the JSON was complete
+  SCHEMA_INVALID // JSON did not pass Zod validation
+  PROVIDER_ERROR // 5xx or unexpected response from the AI provider
+  CONFIG_ERROR // missing or invalid API key / model name
+  STALE // stuck in PENDING/PROCESSING too long (process died mid-run)
+}
+
+enum IntegrationProvider {
+  HUBSPOT
+}
+
+enum SyncStatus {
+  PENDING
+  IN_PROGRESS
+  SUCCEEDED
+  FAILED
+}
+
+enum SyncTrigger {
+  AUTO // business rule, e.g. lead categorised HOT
+  MANUAL // user clicked Sync / Retry
+}
+
+enum SyncOperation {
+  CREATED // new record created in the external system
+  UPDATED // existing record updated
+  NO_CHANGE // payload identical to the last successful sync, nothing sent
+}
+
+enum AttemptOutcome {
+  SUCCEEDED
+  FAILED
+}
+
+// -----------------------------------------------------------------------------
+// Lead: the core business entity
+// -----------------------------------------------------------------------------
+
+model Lead {
+  id        String     @id @default(uuid(7)) @db.Uuid
+  firstName String     @map("first_name") @db.VarChar(100)
+  lastName  String?    @map("last_name") @db.VarChar(100)
+  /// Always stored trimmed and lower-cased (the app normalises it; a CHECK constraint enforces it).
+  email     String     @unique @db.VarChar(254)
+  phone     String?    @db.VarChar(30)
+  company   String?    @db.VarChar(200)
+  message   String     @db.VarChar(5000)
+  status    LeadStatus @default(NEW)
+
+  /// 1:1. The latest COMPLETED analysis: the category the business acts on.
+  /// A failed re-analysis never overwrites it, so a good result is not lost.
+  currentAnalysisId String?       @unique @map("current_analysis_id") @db.Uuid
+  currentAnalysis   LeadAnalysis? @relation("LeadCurrentAnalysis", fields: [currentAnalysisId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  analyses     LeadAnalysis[]    @relation("LeadAnalysisHistory")
+  integrations LeadIntegration[]
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt(sort: Desc)]) // list filtered by status, newest first
+  @@index([createdAt(sort: Desc)]) // unfiltered list, newest first
+  @@map("leads")
+}
+
+// -----------------------------------------------------------------------------
+// LeadAnalysis: one row per AI run (history is never overwritten)
+// -----------------------------------------------------------------------------
+
+model LeadAnalysis {
+  id     String @id @default(uuid(7)) @db.Uuid
+  leadId String @map("lead_id") @db.Uuid
+  lead   Lead   @relation("LeadAnalysisHistory", fields: [leadId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  /// Back-side of Lead.currentAnalysis (no column on this table).
+  currentForLead Lead? @relation("LeadCurrentAnalysis")
+
+  status  AnalysisStatus  @default(PENDING)
+  trigger AnalysisTrigger
+
+  // Result: required when status = COMPLETED (CHECK constraint)
+  category          LeadCategory?
+  summary           String?       @db.VarChar(1000)
+  reason            String?       @db.VarChar(1000)
+  recommendedAction String?       @map("recommended_action") @db.VarChar(500)
+
+  // Reproducibility: which model and prompt produced this result
+  aiModel       String @map("ai_model") @db.VarChar(100)
+  promptVersion String @map("prompt_version") @db.VarChar(20)
+  /// SHA-256 (hex) of exactly what was sent to the AI. Compared with the lead's
+  /// current fields to detect an outdated analysis. Stores no customer data.
+  inputHash     String @map("input_hash") @db.Char(64)
+
+  // Failure: error_code required when status = FAILED (CHECK constraint)
+  errorCode    AnalysisErrorCode? @map("error_code")
+  errorMessage String?            @map("error_message") @db.VarChar(500)
+
+  // Cost and speed
+  inputTokens  Int? @map("input_tokens")
+  outputTokens Int? @map("output_tokens")
+  latencyMs    Int? @map("latency_ms")
+
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt   DateTime? @map("started_at") @db.Timestamptz(3)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+
+  @@index([leadId, createdAt(sort: Desc)]) // history of one lead, latest attempt first
+  @@index([status, createdAt]) // find runs stuck in PENDING/PROCESSING
+  @@map("lead_analyses")
+}
+
+// -----------------------------------------------------------------------------
+// LeadIntegration: current sync state of one lead with one external provider
+// -----------------------------------------------------------------------------
+
+model LeadIntegration {
+  id       String              @id @default(uuid(7)) @db.Uuid
+  leadId   String              @map("lead_id") @db.Uuid
+  lead     Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  provider IntegrationProvider
+
+  /// ID of the record in the external system (e.g. HubSpot contact ID), set after the first success.
+  externalId String?    @map("external_id") @db.VarChar(100)
+  status     SyncStatus @default(PENDING)
+
+  lastSyncedAt     DateTime? @map("last_synced_at") @db.Timestamptz(3)
+  /// SHA-256 (hex) of the payload last accepted by the provider: detects "out of date" and skips no-op syncs.
+  lastSyncedHash   String?   @map("last_synced_hash") @db.Char(64)
+  lastErrorCode    String?   @map("last_error_code") @db.VarChar(50)
+  lastErrorMessage String?   @map("last_error_message") @db.VarChar(500)
+
+  events IntegrationEvent[]
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([leadId, provider]) // one state row per lead per provider
+  @@unique([provider, externalId]) // one external record can belong to only one lead
+  @@index([status])
+  @@map("lead_integrations")
+}
+
+// -----------------------------------------------------------------------------
+// IntegrationEvent: append-only log of every sync attempt
+// -----------------------------------------------------------------------------
+
+model IntegrationEvent {
+  id            String          @id @default(uuid(7)) @db.Uuid
+  integrationId String          @map("integration_id") @db.Uuid
+  integration   LeadIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  attemptNumber Int            @map("attempt_number")
+  trigger       SyncTrigger
+  /// Null when the attempt failed before the create/update decision (e.g. 401).
+  operation     SyncOperation?
+  outcome       AttemptOutcome
+  httpStatus    Int?           @map("http_status") @db.SmallInt
+  errorCode     String?        @map("error_code") @db.VarChar(50)
+  errorMessage  String?        @map("error_message") @db.VarChar(500)
+  retryable     Boolean        @default(false)
+  durationMs    Int?           @map("duration_ms")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([integrationId, attemptNumber]) // also serves "history of one integration" queries
+  @@map("integration_events")
 }
