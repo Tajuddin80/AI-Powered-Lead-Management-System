@@ -5,7 +5,10 @@ import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { Alert, Button, buttonClasses, Skeleton } from "@/components/ui";
-import { ApiError, leadKeys, leadsApi } from "@/features/leads/api-client";
+import { AnalysisPanel } from "@/features/analysis/components/analysis-panel";
+import { isAnalysisRunning } from "@/features/analysis/types";
+import { isSyncRunning, type IntegrationDto } from "@/features/integrations/types";
+import { leadKeys, leadsApi, type ApiError } from "@/features/leads/api-client";
 import { LeadForm } from "@/features/leads/components/lead-form";
 import { StatusBadge } from "@/features/leads/components/status-badge";
 import { formatDateTime, fullName } from "@/features/leads/format";
@@ -22,7 +25,10 @@ type Notice = { tone: "success" | "error"; text: string } | null;
 export function LeadDetail({ id }: { id: string }) {
   const router = useRouter();
   const { mutate: mutateGlobal } = useSWRConfig();
-  const { data: lead, error, isLoading, mutate } = useSWR<LeadDto, ApiError>(leadKeys.detail(id), () => leadsApi.get(id));
+  const { data: lead, error, isLoading, mutate } = useSWR<LeadDto, ApiError>(leadKeys.detail(id), () => leadsApi.get(id), {
+    // Poll every 2 s while an AI analysis is running.
+    refreshInterval: (latest) => (isAnalysisRunning(latest?.latestAnalysis ?? null) || isSyncRunning(latest?.integration ?? null) ? 2000 : 0),
+  });
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -76,6 +82,21 @@ export function LeadDetail({ id }: { id: string }) {
       router.push("/");
     } catch (err) {
       setNotice({ tone: "error", text: (err as ApiError).message });
+      setPendingAction(null);
+    }
+  }
+
+  async function syncHubSpot() {
+    setPendingAction("sync");
+    setNotice(null);
+    try {
+      const updated = await leadsApi.sync(id);
+      await Promise.all([mutate(updated, { revalidate: false }), mutateGlobal(leadKeys.isList)]);
+      setNotice({ tone: "success", text: "HubSpot sync queued." });
+    } catch (err) {
+      setNotice({ tone: "error", text: (err as ApiError).message });
+      await mutate();
+    } finally {
       setPendingAction(null);
     }
   }
@@ -142,6 +163,8 @@ export function LeadDetail({ id }: { id: string }) {
       ) : (
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="flex flex-col gap-6 lg:col-span-2">
+            <AnalysisPanel lead={lead} onLeadChange={(updated) => mutate(updated, { revalidate: false })} />
+            <HubSpotSyncCard integration={lead.integration} pending={pendingAction === "sync"} onSync={syncHubSpot} />
             <Card title="Message">
               <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{lead.message}</p>
             </Card>
@@ -166,6 +189,43 @@ export function LeadDetail({ id }: { id: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+function HubSpotSyncCard({
+  integration,
+  pending,
+  onSync,
+}: {
+  integration: IntegrationDto | null;
+  pending: boolean;
+  onSync: () => void;
+}) {
+  const running = isSyncRunning(integration);
+  const failed = integration?.status === "FAILED";
+  const synced = integration?.status === "SUCCEEDED";
+
+  return (
+    <section className="rounded-lg border border-border bg-surface p-5">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="text-xs font-medium tracking-wide text-muted uppercase">HubSpot</h2>
+        <Button size="sm" variant="secondary" onClick={onSync} disabled={running || pending}>
+          {running || pending ? "Syncing…" : failed ? "Retry" : synced ? "Sync again" : "Sync contact"}
+        </Button>
+      </div>
+      {running ? <p className="text-sm text-muted">Sending this contact to HubSpot…</p> : null}
+      {failed ? (
+        <Alert tone="error" title="The last HubSpot sync failed">
+          {integration.lastErrorMessage}
+        </Alert>
+      ) : null}
+      {synced ? (
+        <p className="text-sm text-muted">
+          Contact synced{integration.lastSyncedAt ? ` ${formatDateTime(integration.lastSyncedAt)}` : ""}.
+        </p>
+      ) : null}
+      {!integration ? <p className="text-sm text-muted">This lead has not been sent to HubSpot yet.</p> : null}
+    </section>
   );
 }
 

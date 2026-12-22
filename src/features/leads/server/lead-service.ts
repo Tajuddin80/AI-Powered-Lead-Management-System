@@ -1,5 +1,7 @@
 // Lead business logic. Server-only (uses the database).
 import type { Prisma } from "@/generated/prisma/client";
+import { analysisSelect, toAnalysisDto } from "@/features/analysis/server/analysis-service";
+import { integrationSelect, toIntegrationDto } from "@/features/integrations/server/integration-service";
 import type { LeadCreateInput, LeadListQuery, LeadUpdateInput } from "@/features/leads/schemas";
 import { canTransition, LEAD_STATUS_LABELS, LEAD_STATUS_TRANSITIONS, type LeadStatus } from "@/features/leads/status";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
@@ -19,15 +21,27 @@ const leadSelect = {
   status: true,
   createdAt: true,
   updatedAt: true,
+  currentAnalysis: { select: analysisSelect }, // latest successful result
+  analyses: { select: analysisSelect, orderBy: { createdAt: "desc" }, take: 1 }, // latest run, any status
+  integrations: { where: { provider: "HUBSPOT" }, select: integrationSelect, take: 1 },
 } satisfies Prisma.LeadSelect;
 
 type LeadRow = Prisma.LeadGetPayload<{ select: typeof leadSelect }>;
 
-export function toLeadDto(lead: LeadRow): LeadDto {
+export function toLeadDto({ currentAnalysis, analyses, integrations, ...lead }: LeadRow): LeadDto {
+  const latest = analyses[0] ? toAnalysisDto(analyses[0]) : null;
+  // A completed latest run is the newest result, so use it directly. Prisma
+  // loads relations in separate queries, so right after a run finishes the
+  // lead's pointer can briefly still point at the previous result.
+  const current = currentAnalysis ? toAnalysisDto(currentAnalysis) : null;
+
   return {
     ...lead,
     createdAt: lead.createdAt.toISOString(),
     updatedAt: lead.updatedAt.toISOString(),
+    analysis: latest?.status === "COMPLETED" ? latest : current,
+    latestAnalysis: latest,
+    integration: integrations[0] ? toIntegrationDto(integrations[0]) : null,
   };
 }
 
@@ -42,18 +56,18 @@ export async function createLead(input: LeadCreateInput): Promise<LeadDto> {
   }
 }
 
-export async function listLeads({ status, q, page, pageSize }: LeadListQuery): Promise<LeadListResult> {
-  const search: Prisma.LeadWhereInput = q
-    ? {
-        OR: [
-          { firstName: { contains: q, mode: "insensitive" } },
-          { lastName: { contains: q, mode: "insensitive" } },
-          { email: { contains: q, mode: "insensitive" } },
-          { company: { contains: q, mode: "insensitive" } },
-        ],
-      }
-    : {};
-  const where = status ? { ...search, status } : search;
+export async function listLeads({ status, category, q, page, pageSize }: LeadListQuery): Promise<LeadListResult> {
+  const filters: Prisma.LeadWhereInput = {};
+  if (q) {
+    filters.OR = [
+      { firstName: { contains: q, mode: "insensitive" } },
+      { lastName: { contains: q, mode: "insensitive" } },
+      { email: { contains: q, mode: "insensitive" } },
+      { company: { contains: q, mode: "insensitive" } },
+    ];
+  }
+  if (category) filters.currentAnalysis = { category };
+  const where = status ? { ...filters, status } : filters;
 
   const db = getDb();
   const [leads, total, countsByStatus] = await Promise.all([
@@ -66,7 +80,7 @@ export async function listLeads({ status, q, page, pageSize }: LeadListQuery): P
     }),
     db.lead.count({ where }),
     // Counts ignore the status filter so the UI can show a total on every tab.
-    db.lead.groupBy({ by: ["status"], where: search, _count: { _all: true } }),
+    db.lead.groupBy({ by: ["status"], where: filters, _count: { _all: true } }),
   ]);
 
   const statusCounts: Record<LeadStatus, number> = { NEW: 0, CONTACTED: 0, QUALIFIED: 0, CLOSED: 0 };

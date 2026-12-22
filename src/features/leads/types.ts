@@ -1,4 +1,6 @@
 // Shapes returned by the API (dates are ISO strings in JSON).
+import type { AnalysisDto } from "@/features/analysis/types";
+import type { IntegrationDto } from "@/features/integrations/types";
 import type { LeadStatus } from "@/features/leads/status";
 
 export interface LeadDto {
@@ -12,6 +14,9 @@ export interface LeadDto {
   status: LeadStatus;
   createdAt: string;
   updatedAt: string;
+  analysis: AnalysisDto | null; // latest successful AI result
+  latestAnalysis: AnalysisDto | null; // latest run, which may still be running or have failed
+  integration: IntegrationDto | null;
 }
 
 export interface Pagination {

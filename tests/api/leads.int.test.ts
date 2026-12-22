@@ -1,11 +1,6 @@
-/**
- * API integration tests for /api/leads: calls the real route handlers, which
- * run validation, the lead service and the real database in DATABASE_URL.
- *
- * Safe to run repeatedly against a shared database: test leads use unique
- * `@test.local` emails and are deleted in afterAll. List tests scope
- * themselves with a per-test search token, so other rows never interfere.
- */
+// API tests for /api/leads: the real route handlers against the real database.
+// Test leads use unique @test.local emails and are deleted afterwards. List
+// tests search for a per-test token, so other rows never get in the way.
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -14,13 +9,13 @@ import * as leadRoute from "@/app/api/leads/[id]/route";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
 import { getDb } from "@/lib/db";
 
-// connection() only tells Next.js "don't prerender this; wait for a real
-// request", and it throws outside a Next.js request scope. Here the handlers
-// are called directly, so it's a no-op. The real runtime behaviour is covered
-// by running the dev server.
+// connection() and after() only work inside a real Next.js request. Here the
+// handlers are called directly, so both are no-ops; queued AI runs are just
+// left PENDING (the AI flow has its own tests in analysis.int.test.ts).
 vi.mock("next/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/server")>()),
   connection: async () => {},
+  after: () => {},
 }));
 
 const BASE_URL = "http://localhost/api/leads";
