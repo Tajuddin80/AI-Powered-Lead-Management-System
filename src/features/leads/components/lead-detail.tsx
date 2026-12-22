@@ -204,11 +204,25 @@ function HubSpotSyncCard({
   const running = isSyncRunning(integration);
   const failed = integration?.status === "FAILED";
   const synced = integration?.status === "SUCCEEDED";
+  const badge = running
+    ? { label: "Syncing…", className: "border-accent text-accent-text" }
+    : failed
+      ? { label: "Failed", className: "border-danger bg-danger-soft text-danger" }
+      : synced
+        ? { label: "Synced", className: "border-accent bg-accent-soft text-accent-text" }
+        : { label: "Not synced", className: "border-border text-muted" };
 
   return (
     <section className="rounded-lg border border-border bg-surface p-5">
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="text-xs font-medium tracking-wide text-muted uppercase">HubSpot</h2>
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-xs font-medium tracking-wide text-muted uppercase">HubSpot</h2>
+          <span
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${badge.className}`}
+          >
+            {badge.label}
+          </span>
+        </div>
         <Button size="sm" variant="secondary" onClick={onSync} disabled={running || pending}>
           {running || pending ? "Syncing…" : failed ? "Retry" : synced ? "Sync again" : "Sync contact"}
         </Button>
@@ -220,9 +234,19 @@ function HubSpotSyncCard({
         </Alert>
       ) : null}
       {synced ? (
-        <p className="text-sm text-muted">
-          Contact synced{integration.lastSyncedAt ? ` ${formatDateTime(integration.lastSyncedAt)}` : ""}.
-        </p>
+        <div className="flex flex-col gap-1 text-sm text-muted">
+          <p>
+            Contact synced{integration.lastSyncedAt ? ` ${formatDateTime(integration.lastSyncedAt)}` : ""}.
+          </p>
+          {integration.externalId ? (
+            <p className="text-xs">
+              HubSpot Contact ID:{" "}
+              <code className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-foreground select-all">
+                {integration.externalId}
+              </code>
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {!integration ? <p className="text-sm text-muted">This lead has not been sent to HubSpot yet.</p> : null}
     </section>
