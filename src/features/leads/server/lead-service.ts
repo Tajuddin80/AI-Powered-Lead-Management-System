@@ -1,6 +1,7 @@
 // Lead business logic. Server-only (uses the database).
 import type { Prisma } from "@/generated/prisma/client";
 import { analysisSelect, toAnalysisDto } from "@/features/analysis/server/analysis-service";
+import { integrationSelect, toIntegrationDto } from "@/features/integrations/server/integration-service";
 import type { LeadCreateInput, LeadListQuery, LeadUpdateInput } from "@/features/leads/schemas";
 import { canTransition, LEAD_STATUS_LABELS, LEAD_STATUS_TRANSITIONS, type LeadStatus } from "@/features/leads/status";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
@@ -22,11 +23,12 @@ const leadSelect = {
   updatedAt: true,
   currentAnalysis: { select: analysisSelect }, // latest successful result
   analyses: { select: analysisSelect, orderBy: { createdAt: "desc" }, take: 1 }, // latest run, any status
+  integrations: { where: { provider: "HUBSPOT" }, select: integrationSelect, take: 1 },
 } satisfies Prisma.LeadSelect;
 
 type LeadRow = Prisma.LeadGetPayload<{ select: typeof leadSelect }>;
 
-export function toLeadDto({ currentAnalysis, analyses, ...lead }: LeadRow): LeadDto {
+export function toLeadDto({ currentAnalysis, analyses, integrations, ...lead }: LeadRow): LeadDto {
   const latest = analyses[0] ? toAnalysisDto(analyses[0]) : null;
   // A completed latest run is the newest result, so use it directly. Prisma
   // loads relations in separate queries, so right after a run finishes the
@@ -39,6 +41,7 @@ export function toLeadDto({ currentAnalysis, analyses, ...lead }: LeadRow): Lead
     updatedAt: lead.updatedAt.toISOString(),
     analysis: latest?.status === "COMPLETED" ? latest : current,
     latestAnalysis: latest,
+    integration: integrations[0] ? toIntegrationDto(integrations[0]) : null,
   };
 }
 

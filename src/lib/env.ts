@@ -20,6 +20,11 @@ const envSchema = z.object({
     .optional()
     .transform((value) => value || undefined),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
+  HUBSPOT_ACCESS_TOKEN: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined),
 });
 
 export type Env = z.infer<typeof envSchema>;

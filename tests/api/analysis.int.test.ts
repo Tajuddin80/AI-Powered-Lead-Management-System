@@ -12,9 +12,10 @@ import type { AnalysisDto } from "@/features/analysis/types";
 import type { LeadDto, LeadListResult } from "@/features/leads/types";
 import { getDb } from "@/lib/db";
 
-const { backgroundTasks, analyzeWithGemini } = vi.hoisted(() => ({
+const { backgroundTasks, analyzeWithGemini, syncLeadNow } = vi.hoisted(() => ({
   backgroundTasks: [] as (() => Promise<unknown>)[],
   analyzeWithGemini: vi.fn(),
+  syncLeadNow: vi.fn(),
 }));
 
 // after() keeps the task so each test decides when background work runs.
@@ -24,6 +25,10 @@ vi.mock("next/server", async (importOriginal) => ({
   after: (task: () => Promise<unknown>) => backgroundTasks.push(task),
 }));
 vi.mock("@/features/analysis/server/gemini", () => ({ analyzeWithGemini }));
+vi.mock("@/features/integrations/server/integration-service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/integrations/server/integration-service")>()),
+  syncLeadNow,
+}));
 
 const BASE_URL = "http://localhost/api/leads";
 const db = getDb();
@@ -31,6 +36,8 @@ const db = getDb();
 beforeEach(() => {
   backgroundTasks.length = 0;
   analyzeWithGemini.mockReset();
+  syncLeadNow.mockReset();
+  syncLeadNow.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -128,6 +135,16 @@ describe("AI analysis", () => {
     });
     expect(lead.latestAnalysis?.id).toBe(lead.analysis?.id);
     expect((await db.lead.findUniqueOrThrow({ where: { id: lead.id } })).currentAnalysisId).toBe(lead.analysis?.id);
+    expect(syncLeadNow).toHaveBeenCalledWith(lead.id, "AUTO");
+  });
+
+  it("does not trigger auto-sync when the lead is not HOT", async () => {
+    analyzeWithGemini.mockResolvedValueOnce(aiResult("WARM"));
+
+    await createLead();
+    await runBackgroundTasks();
+
+    expect(syncLeadNow).not.toHaveBeenCalled();
   });
 
   it("sends Gemini only the company, email domain, whether there's a phone, and the message", async () => {

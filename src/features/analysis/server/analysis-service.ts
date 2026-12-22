@@ -4,6 +4,7 @@
 import { after } from "next/server";
 import type { AnalysisTrigger, Prisma } from "@/generated/prisma/client";
 import { analyzeWithGemini } from "@/features/analysis/server/gemini";
+import { syncLeadNow } from "@/features/integrations/server/integration-service";
 import { buildAnalysisInput, hashAnalysisInput, PROMPT_VERSION } from "@/features/analysis/server/prompt";
 import type { AnalysisDto } from "@/features/analysis/types";
 import { getDb } from "@/lib/db";
@@ -158,6 +159,7 @@ export async function runAnalysis(analysisId: string) {
         data: { currentAnalysisId: analysisId },
       }),
     ]);
+    if (outcome.result.category === "HOT") await syncLeadNow(run.leadId, "AUTO");
   } catch (err) {
     // The lead was deleted while it was being analysed: nothing left to update.
     if (isRecordNotFound(err)) return;

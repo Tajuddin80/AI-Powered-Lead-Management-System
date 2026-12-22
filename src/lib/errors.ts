@@ -10,6 +10,7 @@ export type ErrorCode =
   | "INVALID_STATUS_TRANSITION" // 409
   | "LEAD_MODIFIED" // 409, reload and retry
   | "ANALYSIS_IN_PROGRESS" // 409, wait for the current run
+  | "SYNC_IN_PROGRESS" // 409, wait for the current HubSpot sync
   | "DATABASE_UNAVAILABLE" // 503, retry later
   | "INTERNAL_ERROR"; // 500
 

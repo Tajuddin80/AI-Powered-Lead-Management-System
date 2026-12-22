@@ -85,6 +85,7 @@ export const leadsApi = {
     request(leadUrl(id), { method: "PATCH", body: JSON.stringify(patch) }),
   remove: (id: string): Promise<{ id: string }> => request(leadUrl(id), { method: "DELETE" }),
   analyze: (id: string): Promise<LeadDto> => request(`${leadUrl(id)}/analyze`, { method: "POST" }),
+  sync: (id: string): Promise<LeadDto> => request(`${leadUrl(id)}/sync`, { method: "POST" }),
   analyses: (id: string): Promise<AnalysisDto[]> => request(`${leadUrl(id)}/analyses`),
 };
 
